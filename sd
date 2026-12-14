@@ -260,8 +260,7 @@ New("Frame", {
 })
 local squareBtn = HeaderBtn(W - 72)
 squareBtn.Visible = isMobile
-local sqIcon = Icon(squareBtn, Icons.Maximize, 12, 8, 8, C.text)
-sqIcon.AnchorPoint = Vector2.new(0, 0)
+Icon(squareBtn, Icons.Maximize, 12, 8, 8, C.text)
 
 local sidebar = New("Frame", {
     Position = UDim2.fromOffset(PAD, HEADER_H + PAD),
@@ -434,6 +433,9 @@ local function CompactInput(parent, x, y, w, h, label, value, minV, maxV, onComm
     end)
 end
 
+local activeSlider = nil
+local activeDrag = nil
+
 local function Slider(parent, y, label, minV, maxV, value, onChange, connList)
     local row = New("Frame", {
         Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, y),
@@ -463,7 +465,6 @@ local function Slider(parent, y, label, minV, maxV, value, onChange, connList)
     })
     Corner(thumb, 6)
     local curMin, curMax, cur = minV, maxV, value
-    local dragging, dragInput = false, nil
     local api = {}
     local function Render()
         local a = (cur - curMin) / math.max(1, curMax - curMin)
@@ -486,66 +487,85 @@ local function Slider(parent, y, label, minV, maxV, value, onChange, connList)
         local a = Clamp((px - track.AbsolutePosition.X) / w, 0, 1)
         api.Set(curMin + a * (curMax - curMin), true)
     end
+    local entry = { setFromX = SetFromX }
     Bind(hit.InputBegan, function(input)
-        if dragging then return end
+        if activeSlider or activeDrag then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true; dragInput = input
+            entry.dragInput = input
+            activeSlider = entry
             SetFromX(input.Position.X)
-            Bind(input.Changed, function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end, connList)
         end
-    end, connList)
-    Bind(UIS.InputChanged, function(input)
-        if not dragging then return end
-        local ok = (input == dragInput)
-            or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1
-                and input.UserInputType == Enum.UserInputType.MouseMovement)
-        if ok then SetFromX(input.Position.X) end
     end, connList)
     Render()
     return api
 end
 
+Bind(UIS.InputChanged, function(input)
+    local e = activeSlider
+    if not e or not e.dragInput then return end
+    local ok = (input == e.dragInput)
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement)
+    if ok then e.setFromX(input.Position.X) end
+end)
+Bind(UIS.InputEnded, function(input)
+    local e = activeSlider
+    if not e or not e.dragInput then return end
+    if input == e.dragInput
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeSlider = nil
+    end
+end)
+
 local function Drag(handle, obj, opts)
     opts = opts or {}
-    local list = opts.conns
-    local dragging, dragInput = false, nil
-    local startPos, startObjPos, moved = nil, nil, 0
+    local entry = { obj = obj, opts = opts }
     Bind(handle.InputBegan, function(input)
-        if dragging then return end
+        if activeDrag or activeSlider then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true; moved = 0
-            dragInput = input
-            startPos = input.Position
-            startObjPos = obj.Position
+            entry.dragInput = input
+            entry.startPos = input.Position
+            entry.startObjPos = obj.Position
+            entry.moved = 0
+            activeDrag = entry
             if opts.onStart then opts.onStart() end
-            Bind(input.Changed, function()
-                if input.UserInputState == Enum.UserInputState.End and dragging then
-                    dragging = false
-                    if opts.onEnd then opts.onEnd(moved) end
-                end
-            end, list)
         end
-    end, list)
-    Bind(UIS.InputChanged, function(input)
-        if not dragging or not dragInput then return end
-        local ok = (input == dragInput)
-            or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
-                and input.UserInputType == Enum.UserInputType.MouseMovement)
-        if not ok then return end
-        local d = input.Position - startPos
-        moved = math.max(moved, math.abs(d.X) + math.abs(d.Y))
-        local vp = Viewport()
-        local w, h = opts.getSize()
-        local nx = Clamp(startObjPos.X.Offset + d.X, 0, math.max(0, vp.X - w))
-        local ny = Clamp(startObjPos.Y.Offset + d.Y, 0, math.max(0, vp.Y - h))
-        obj.Position = UDim2.fromOffset(Round(nx), Round(ny))
-        if opts.onMove then opts.onMove(moved) end
-    end, list)
+    end, opts.conns)
 end
+
+Bind(UIS.InputChanged, function(input)
+    local e = activeDrag
+    if not e or not e.dragInput then return end
+    local ok = (input == e.dragInput)
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement)
+    if not ok then return end
+    local d = input.Position - e.startPos
+    e.moved = math.max(e.moved, math.abs(d.X) + math.abs(d.Y))
+    local w, h = e.opts.getSize()
+    local nx = e.startObjPos.X.Offset + d.X
+    local ny = e.startObjPos.Y.Offset + d.Y
+    if not e.opts.noClamp then
+        local vp = Viewport()
+        nx = Clamp(nx, 0, math.max(0, vp.X - w))
+        ny = Clamp(ny, 0, math.max(0, vp.Y - h))
+    end
+    e.obj.Position = UDim2.fromOffset(Round(nx), Round(ny))
+    if e.opts.onMove then e.opts.onMove(e.moved) end
+end)
+Bind(UIS.InputEnded, function(input)
+    local e = activeDrag
+    if not e or not e.dragInput then return end
+    if input == e.dragInput
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeDrag = nil
+        if e.opts.onEnd then e.opts.onEnd(e.moved) end
+    end
+end)
 
 local toast = New("CanvasGroup", {
     Size = UDim2.fromOffset(260, 32), AnchorPoint = Vector2.new(.5, 1),
@@ -641,26 +661,6 @@ NumericPill(pageMain, 0, 74, 180, 36, state.DelayMS, 1, 10000, "ms", function(n)
     SafeHook(Hooks.OnDelayChanged, n)
 end)
 
-local zoneTitle = Txt(pageMain, "TRIGGER ZONE", 10, FONT_B, C.sub, {
-    Position = UDim2.fromOffset(2, 124), Size = UDim2.new(1, 0, 0, 12),
-})
-local zoneRow = New("Frame", {
-    Size = UDim2.new(1, 0, 0, 38), Position = UDim2.fromOffset(0, 140),
-    BackgroundTransparency = 1, Parent = pageMain,
-})
-local redactBtn = Btn(zoneRow, {
-    Size = UDim2.fromOffset(204, 38), BackgroundColor3 = C.card,
-})
-Corner(redactBtn, 10); Stroke(redactBtn, C.stroke, 1, .3)
-Hover(redactBtn, C.card, C.cardHi)
-Icon(redactBtn, Icons.Zone, 14, 12, 12, C.green)
-Txt(redactBtn, "Redact trigger zone", 12, FONT_B, C.text, {
-    Position = UDim2.fromOffset(34, 0), Size = UDim2.fromOffset(162, 38),
-})
-CompactInput(zoneRow, 216, 0, 140, 38, "Taps to toggle", state.TapsToToggle, 1, 5, function(n)
-    state.TapsToToggle = n
-end)
-
 Txt(pageSettings, "Settings", 15, FONT_B, C.text, { Size = UDim2.new(1, 0, 0, 20) })
 
 local listening = false
@@ -704,6 +704,7 @@ if not isMobile then
     G.__FurryAC_StopListen = StopListen
 end
 
+local zoneTitle, zoneRow, redactBtn
 if isMobile then
     ToggleCard(pageSettings, 356, 48, 0, 32, "Disable zone (Use orb)",
         "Show a floating orb when hidden", true, false, function(on)
@@ -721,6 +722,26 @@ if isMobile then
         end)
     blockWrap.Visible = false
     G.__FurryAC_BlockWrap = blockWrap
+
+    zoneTitle = Txt(pageSettings, "TRIGGER ZONE", 10, FONT_B, C.sub, {
+        Position = UDim2.fromOffset(2, 146), Size = UDim2.new(1, 0, 0, 12),
+    })
+    zoneRow = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 38), Position = UDim2.fromOffset(0, 162),
+        BackgroundTransparency = 1, Parent = pageSettings,
+    })
+    redactBtn = Btn(zoneRow, {
+        Size = UDim2.fromOffset(204, 38), BackgroundColor3 = C.card,
+    })
+    Corner(redactBtn, 10); Stroke(redactBtn, C.stroke, 1, .3)
+    Hover(redactBtn, C.card, C.cardHi)
+    Icon(redactBtn, Icons.Zone, 14, 12, 12, C.green)
+    Txt(redactBtn, "Redact trigger zone", 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(34, 0), Size = UDim2.fromOffset(162, 38),
+    })
+    CompactInput(zoneRow, 216, 0, 140, 38, "Taps to toggle", state.TapsToToggle, 1, 5, function(n)
+        state.TapsToToggle = n
+    end)
 end
 
 local tabs = {}
@@ -795,11 +816,11 @@ local function SpinHighlight()
         Parent = st,
     })
     highlight = f
-    Tw(grad, 2.4, { Rotation = 480 }, Enum.EasingStyle.Linear)
-    task.delay(2.4, function()
+    Tw(grad, 1, { Rotation = 200 }, Enum.EasingStyle.Linear)
+    task.delay(1, function()
         if alive and highlight == f then
-            Tw(st, .3, { Transparency = 1 })
-            task.delay(.32, function()
+            Tw(st, .25, { Transparency = 1 })
+            task.delay(.27, function()
                 if highlight == f then f:Destroy(); highlight = nil end
             end)
         end
@@ -841,6 +862,7 @@ local function HideOrb()
     end)
 end
 Drag(orbHandle, orb, {
+    noClamp = true,
     getSize = function() return orbSize, orbSize end,
     onMove = function()
         orbPos.x = orb.Position.X.Offset
@@ -850,6 +872,9 @@ Drag(orbHandle, orb, {
         if moved < 10 and orbVisible and SetMenu then SetMenu(true) end
     end,
 })
+
+local zoneHintPending = false
+local prevZoneMode = false
 
 SetMenu = function(visible)
     if G.__FurryAC_EditorOpen then return end
@@ -870,7 +895,12 @@ SetMenu = function(visible)
             if alive and not menuVisible then root.Visible = false end
         end)
         if isMobile then
-            if state.UseOrb then ShowOrb() else SpinHighlight() end
+            if state.UseOrb then
+                ShowOrb()
+            elseif zoneHintPending then
+                zoneHintPending = false
+                SpinHighlight()
+            end
         end
     end
 end
@@ -911,8 +941,9 @@ Drag(headerDrag, root, {
 local editorConns = {}
 local editorOverlay = nil
 local draft = nil
-local handle, sizeLbl, sliderX, sliderY, sliderW, sliderH, panel
+local handle, sizeLbl, sliderX, sliderY, sliderW, sliderH, panel, panelStroke
 local panelRevealed = false
+local panelW = 360
 
 local function DisconnectEditor()
     for _, c in ipairs(editorConns) do pcall(function() c:Disconnect() end) end
@@ -926,10 +957,12 @@ end
 local function RevealPanel()
     if panelRevealed then return end
     panelRevealed = true
+    panel.Visible = true
     Tw(panel, .28, { GroupTransparency = 0 })
+    Tw(panelStroke, .28, { Transparency = .2 })
     local vp = Viewport()
     Tw(panel, .3, {
-        Position = UDim2.fromOffset(Round((vp.X - panel.AbsoluteSize.X) / 2), Round(vp.Y - 196 - 14)),
+        Position = UDim2.fromOffset(Round((vp.X - panelW) / 2), Round(vp.Y - 196 - 14)),
     }, Enum.EasingStyle.Back)
 end
 local function RefreshEditorRanges()
@@ -948,6 +981,8 @@ end
 local function CloseEditor()
     if not G.__FurryAC_EditorOpen then return end
     G.__FurryAC_EditorOpen = false
+    activeSlider = nil
+    activeDrag = nil
     DisconnectEditor()
     local ov = editorOverlay
     editorOverlay = nil
@@ -956,6 +991,7 @@ local function CloseEditor()
         Tw(ov, .22, { BackgroundTransparency = 1 })
         for _, d in ipairs(ov:GetDescendants()) do
             if d:IsA("CanvasGroup") then Tw(d, .2, { GroupTransparency = 1 }) end
+            if d:IsA("UIStroke") then Tw(d, .2, { Transparency = 1 }) end
         end
         task.delay(.24, function() if ov then ov:Destroy() end end)
     end
@@ -1012,14 +1048,15 @@ local function OpenEditor()
     })
     SyncHandle()
 
-    local pw = math.min(vp.X - 24, 360)
+    panelW = math.min(vp.X - 24, 360)
     panel = New("CanvasGroup", {
-        Size = UDim2.fromOffset(pw, 196),
-        Position = UDim2.fromOffset(Round((vp.X - pw) / 2), Round(vp.Y - 196 + 40)),
-        BackgroundColor3 = C.bg1, GroupTransparency = 1, ZIndex = 53,
-        Parent = editorOverlay,
+        Size = UDim2.fromOffset(panelW, 196),
+        Position = UDim2.fromOffset(Round((vp.X - panelW) / 2), Round(vp.Y - 196 + 40)),
+        BackgroundColor3 = C.bg1, GroupTransparency = 1, Visible = false,
+        ZIndex = 53, Parent = editorOverlay,
     })
-    Corner(panel, 12); Stroke(panel, C.stroke, 1, .2)
+    Corner(panel, 12)
+    panelStroke = Stroke(panel, C.stroke, 1, 1)
     New("UIPadding", {
         PaddingTop = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12),
         PaddingRight = UDim.new(0, 12), Parent = panel,
@@ -1045,7 +1082,7 @@ local function OpenEditor()
         SyncHandle()
     end, editorConns)
 
-    local innerW = pw - 24
+    local innerW = panelW - 24
     local bw = (innerW - 8) / 2
     local save = Btn(panel, {
         Size = UDim2.fromOffset(bw, 32), Position = UDim2.fromOffset(0, 146),
@@ -1089,23 +1126,32 @@ local function OpenEditor()
         end,
     })
 end
-Bind(redactBtn.Activated, function() OpenEditor() end)
+if redactBtn then
+    Bind(redactBtn.Activated, function() OpenEditor() end)
+end
 
 function RefreshMode()
     local zoneMode = isMobile and not state.UseOrb
-    zoneTitle.Visible = zoneMode
-    zoneRow.Visible = zoneMode
+    if zoneTitle then zoneTitle.Visible = zoneMode end
+    if zoneRow then zoneRow.Visible = zoneMode end
     if G.__FurryAC_BlockWrap then
         G.__FurryAC_BlockWrap.Visible = zoneMode
     end
+    if zoneMode and not prevZoneMode then
+        zoneHintPending = true
+        SpinHighlight()
+    end
+    if not zoneMode then
+        zoneHintPending = false
+        KillHighlight()
+    end
+    prevZoneMode = zoneMode
     UpdateBlocker()
     if not menuVisible then
         if state.UseOrb then
-            KillHighlight()
             if not orbVisible then ShowOrb() end
         else
             HideOrb()
-            SpinHighlight()
         end
     end
 end
@@ -1176,8 +1222,8 @@ local function OnViewport()
     state.Zone.h = Clamp(Round(state.Zone.h * fy), 48, vp.Y)
     state.Zone.x = Clamp(state.Zone.x, 0, vp.X - state.Zone.w)
     state.Zone.y = Clamp(state.Zone.y, 0, vp.Y - state.Zone.h)
-    orbPos.x = Clamp(Round(orbPos.x * fx), 0, vp.X - orbSize)
-    orbPos.y = Clamp(Round(orbPos.y * fy), 0, vp.Y - orbSize)
+    orbPos.x = Round(orbPos.x * fx)
+    orbPos.y = Round(orbPos.y * fy)
     orb.Position = UDim2.fromOffset(orbPos.x, orbPos.y)
     winPos.x = winPos.x * fx
     winPos.y = winPos.y * fy
@@ -1208,6 +1254,8 @@ local function Unload()
     SafeHook(Hooks.OnUnload)
     if pulseTw then pcall(function() pulseTw:Cancel() end) end
     pcall(function() orbPulse:Cancel() end)
+    activeSlider = nil
+    activeDrag = nil
     DisconnectEditor()
     for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
     Conns = {}
