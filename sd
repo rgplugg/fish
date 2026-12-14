@@ -36,7 +36,7 @@ local state = {
     Keybind = Enum.KeyCode.X,
     UseOrb = true,
     BlockPass = false,
-    MenuOpacity = 1,
+    EditorOpacity = 1,
     Zone = nil,
     ClickZones = {},
     ClickPlan = {},
@@ -284,12 +284,10 @@ end
 local function CurrentScale()
     return BaseScale() * (isMobile and SIZE_STEPS[sizeIdx] or 1)
 end
-local function MenuGroupT()
-    return 1 - state.MenuOpacity
-end
-local function MenuStrokeT()
-    return 1 - .45 * state.MenuOpacity
-end
+local function MenuGroupT() return 0 end
+local function MenuStrokeT() return .55 end
+local function PanelGroupT() return 1 - state.EditorOpacity end
+local function PanelStrokeT() return 1 - .8 * state.EditorOpacity end
 
 local function DefaultZone()
     local vp = Viewport()
@@ -898,18 +896,6 @@ if isMobile then
     end)
 end
 
-local opacityY = isMobile and 206 or 92
-Txt(pageSettings, "Menu opacity", 10, FONT_B, C.sub, {
-    Position = UDim2.fromOffset(2, opacityY), Size = UDim2.new(1, 0, 0, 12),
-})
-Slider(pageSettings, opacityY + 14, "%", 20, 100, 100, function(v)
-    state.MenuOpacity = v / 100
-    if menuVisible and not collapsed then
-        card.GroupTransparency = MenuGroupT()
-        winStroke.Transparency = MenuStrokeT()
-    end
-end, nil, C.green)
-
 local tabs = {}
 local function SelectTab(name)
     for tName, t in pairs(tabs) do
@@ -1209,7 +1195,7 @@ if isMobile then
             root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
         else
             g.progress = Clamp(d.Y / 170, 0, 1)
-            card.GroupTransparency = MenuGroupT() + state.MenuOpacity * g.progress
+            card.GroupTransparency = g.progress
             winStroke.Transparency = MenuStrokeT() + (1 - MenuStrokeT()) * g.progress
             winScale.Scale = CurrentScale() * (1 - .14 * g.progress)
             root.Position = UDim2.fromOffset(Round(g.startPos.X), Round(g.startPos.Y + d.Y * .25))
@@ -1461,7 +1447,7 @@ local draftAC = {}
 local selectedCid = nil
 local acHandles = {}
 local acPanel, acPanelStroke, acPage1, acPage2, acTitleLbl, acSaveBtn
-local acSliderX, acSliderY, acSliderW, acSliderH
+local acSliderX, acSliderY, acSliderW, acSliderH, acOpacitySlider
 local acSeqStepper, acMsStepper
 local acDot1, acDot2
 local acPanelRevealed = false
@@ -1485,6 +1471,12 @@ local function SelectedIndex()
         if z.cid == selectedCid then return i end
     end
     return 0
+end
+local function ApplyPanelOpacity()
+    if acPanel and acPanelRevealed then
+        acPanel.GroupTransparency = PanelGroupT()
+        acPanelStroke.Transparency = PanelStrokeT()
+    end
 end
 local function ACSetPage(p, dir, instant)
     dir = dir or (p == 2 and 1 or -1)
@@ -1532,6 +1524,7 @@ local function ACSyncSliders()
     acSliderY.SetRange(0, vp.Y - z.h); acSliderY.Set(z.y, false)
     acSliderX.SetColor(acAccent); acSliderY.SetColor(acAccent)
     acSliderW.SetColor(acAccent); acSliderH.SetColor(acAccent)
+    if acOpacitySlider then acOpacitySlider.SetColor(acAccent) end
     if acSeqStepper then
         acSeqStepper.Set(z.seq or 1, false)
         acSeqStepper.SetColor(acAccent)
@@ -1548,8 +1541,8 @@ local function ACRevealPanel()
     if acPanelRevealed then return end
     acPanelRevealed = true
     acPanel.Visible = true
-    Tw(acPanel, .28, { GroupTransparency = 0 })
-    Tw(acPanelStroke, .28, { Transparency = .2 })
+    Tw(acPanel, .28, { GroupTransparency = PanelGroupT() })
+    Tw(acPanelStroke, .28, { Transparency = PanelStrokeT() })
     local vp = Viewport()
     Tw(acPanel, .3, {
         Position = UDim2.fromOffset(Round((vp.X - acPanelW) / 2), Round(vp.Y - 232 - 14)),
@@ -1646,7 +1639,7 @@ local function CloseACEditor()
     DisconnectAC()
     local ov = acOverlay
     acOverlay = nil
-    acSliderX, acSliderY, acSliderW, acSliderH = nil, nil, nil, nil
+    acSliderX, acSliderY, acSliderW, acSliderH, acOpacitySlider = nil, nil, nil, nil, nil
     acSeqStepper, acMsStepper = nil, nil
     acHandles = {}
     FadeOverlay(ov)
@@ -1811,6 +1804,10 @@ local function OpenACEditor()
             ACRenderHandles()
         end
     end, acConns, acAccent)
+    acOpacitySlider = Slider(acPage1, 112, "%", 20, 100, Round(state.EditorOpacity * 100), function(v)
+        state.EditorOpacity = v / 100
+        ApplyPanelOpacity()
+    end, acConns, acAccent)
 
     Txt(acPage2, "Click sequence", 12, FONT_B, C.text, {
         Size = UDim2.new(1, 0, 0, 16),
@@ -1858,9 +1855,8 @@ local function OpenACEditor()
         BackgroundColor3 = acAccent,
     })
     Corner(acSaveBtn, 9)
-    Icon(acSaveBtn, Icons.Check, 12, 12, 10, C.bg0)
     Txt(acSaveBtn, "Save", 12, FONT_B, C.bg0, {
-        Position = UDim2.fromOffset(30, 0), Size = UDim2.fromOffset(bw - 36, 32),
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
     })
     Bind(acSaveBtn.Activated, function()
         state.ClickZones = CopyZones(draftAC)
@@ -2064,12 +2060,10 @@ local controller = {
     Toggle = function() SetMenu(not menuVisible) end,
     Collapse = Collapse,
     Expand = Expand,
-    SetOpacity = function(v)
-        state.MenuOpacity = Clamp(v, .2, 1)
-        if menuVisible and not collapsed then
-            card.GroupTransparency = MenuGroupT()
-            winStroke.Transparency = MenuStrokeT()
-        end
+    SetEditorOpacity = function(v)
+        state.EditorOpacity = Clamp(v, .2, 1)
+        ApplyPanelOpacity()
+        if acOpacitySlider then acOpacitySlider.Set(Round(state.EditorOpacity * 100), false) end
     end,
     SetDelay = function(ms)
         state.DelayMS = Clamp(math.floor(ms), 1, 10000)
