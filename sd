@@ -2070,16 +2070,22 @@ end)
 local heldTouches = {}
 local clickCursor = nil
 
+local function VimPoint(x, y)
+    local inset = GuiService:GetGuiInset()
+    return Round(x - inset.X), Round(y - inset.Y)
+end
+
 local function TouchDown(id, x, y)
+    local vx, vy = VimPoint(x, y)
     local ok = pcall(function()
-        VIM:SendTouchEvent(id, x, y, true)
+        VIM:SendTouchEvent(id, vx, vy, true)
     end)
     if not ok then
         pcall(function()
-            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            VIM:SendMouseButtonEvent(vx, vy, 0, true, game, 0)
         end)
     end
-    heldTouches[id] = { x = x, y = y }
+    heldTouches[id] = { x = vx, y = vy }
 end
 
 ReleaseAllTouches = function()
@@ -2113,13 +2119,11 @@ task.spawn(function()
                     if step and #step.zones > 0 then
                         waitMs = math.huge
                         for i, z in ipairs(step.zones) do
-                            local id = 1000 + (z.cid or i)
-                            local cx = Round(z.x + z.w / 2)
-                            local cy = Round(z.y + z.h / 2)
-                            TouchDown(id, cx, cy)
+                            local id = (i % 10) + 1
+                            TouchDown(id, z.x + z.w / 2, z.y + z.h / 2)
                             waitMs = math.min(waitMs, z.ms or state.DelayMS)
                         end
-                        task.wait()
+                        task.wait(0.02)
                         ReleaseAllTouches()
                     end
                     task.wait(math.max(waitMs, 1) / 1000)
