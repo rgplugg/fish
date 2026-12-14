@@ -208,6 +208,14 @@ local function Btn(parent, props)
     for k, v in pairs(props or {}) do p[k] = v end
     return New("TextButton", p)
 end
+local function Scrim(parentGui, z)
+    return New("TextButton", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 1, AutoButtonColor = false, Text = "",
+        Active = true, Selectable = false, BorderSizePixel = 0,
+        ZIndex = z, Parent = parentGui,
+    })
+end
 local function Hover(btn, normal, hi)
     Bind(btn.MouseEnter, function() Tw(btn, .15, { BackgroundColor3 = hi }) end)
     Bind(btn.MouseLeave, function() Tw(btn, .15, { BackgroundColor3 = normal }) end)
@@ -250,7 +258,12 @@ local function FadeOverlay(ov)
         end
     end
     Tw(ov, .22, { BackgroundTransparency = 1 })
-    task.delay(.26, function() if ov then ov:Destroy() end end)
+    task.delay(.26, function()
+        if ov then
+            if ov:IsA("GuiButton") then ov.Active = false end
+            ov:Destroy()
+        end
+    end)
 end
 
 local function ResolveParent()
@@ -1296,10 +1309,7 @@ local function OpenEditor()
     local vp = Viewport()
     local inset = GuiService:GetGuiInset()
 
-    editorOverlay = New("Frame", {
-        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 1, ZIndex = 50, Parent = gui,
-    })
+    editorOverlay = Scrim(gui, 50)
     Tw(editorOverlay, .25, { BackgroundTransparency = .55 })
 
     Txt(editorOverlay, "Edit trigger zone", 13, FONT_B, C.text, {
@@ -1657,10 +1667,7 @@ local function OpenACEditor()
     local vp = Viewport()
     local inset = GuiService:GetGuiInset()
 
-    acOverlay = New("Frame", {
-        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
-        BackgroundTransparency = 1, ZIndex = 50, Parent = gui,
-    })
+    acOverlay = Scrim(gui, 50)
     Tw(acOverlay, .25, { BackgroundTransparency = .55 })
 
     Txt(acOverlay, "Edit autoclick zones", 13, FONT_B, C.text, {
@@ -1739,29 +1746,47 @@ local function OpenACEditor()
         BackgroundColor3 = C.strokeHi, Parent = head,
     })
     Corner(acDot2, 4)
-    local swipeStart, swipeFired = nil, false
+    local swipeInput, swipeStart, swipeFired = nil, nil, false
     Bind(head.InputBegan, function(input)
+        if activeDrag or activeSlider then return end
         if input.UserInputType == Enum.UserInputType.Touch
             or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            swipeInput = input
             swipeStart = input.Position
             swipeFired = false
         end
     end, acConns)
     Bind(UIS.InputChanged, function(input)
         if not swipeStart or swipeFired then return end
-        local isTouch = input.UserInputType == Enum.UserInputType.Touch
-        local isMouse = input.UserInputType == Enum.UserInputType.MouseMovement
-        if not isTouch and not isMouse then return end
+        if activeDrag or activeSlider then
+            swipeStart = nil
+            swipeInput = nil
+            return
+        end
+        local ok = (input == swipeInput)
+            or (swipeInput and swipeInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not ok then return end
+        local hp = head.AbsolutePosition
+        local hs = head.AbsoluteSize
+        if input.Position.Y < hp.Y - 14 or input.Position.Y > hp.Y + hs.Y + 14 then
+            swipeStart = nil
+            swipeInput = nil
+            return
+        end
         local d = input.Position - swipeStart
-        if math.abs(d.X) > 42 and math.abs(d.Y) < 26 then
+        if math.abs(d.X) > 42 and math.abs(d.X) > math.abs(d.Y) * 1.6 then
             swipeFired = true
             ACSetPage(acPage == 1 and 2 or 1, d.X < 0 and 1 or -1)
         end
     end, acConns)
     Bind(UIS.InputEnded, function(input)
-        if input.UserInputType == Enum.UserInputType.Touch
-            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if not swipeInput then return end
+        if input == swipeInput
+            or (swipeInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1) then
             swipeStart = nil
+            swipeInput = nil
         end
     end, acConns)
 
