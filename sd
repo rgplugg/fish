@@ -2069,32 +2069,83 @@ end)
 
 local heldTouches = {}
 local clickCursor = nil
-local TOUCH_SUBTRACT_INSET = true
 
-local function TouchPoint(x, y)
-    if TOUCH_SUBTRACT_INSET then
-        local inset = GuiService:GetGuiInset()
-        return Round(x - inset.X), Round(y - inset.Y)
+local hasFireSignal = typeof(firesignal) == "function"
+local hasGetConn = typeof(getconnections) == "function"
+local hasFireCD = typeof(fireclickdetector) == "function"
+local hasFirePP = typeof(fireproximityprompt) == "function"
+local hasTouch = typeof(VIM.SendTouchEvent) == "function"
+print("[AC] codex caps:", "firesignal=" .. tostring(hasFireSignal), "getconnections=" .. tostring(hasGetConn), "fireclickdetector=" .. tostring(hasFireCD), "SendTouchEvent=" .. tostring(hasTouch))
+
+local function FireButton(b)
+    if hasFireSignal then
+        pcall(firesignal, b.MouseButton1Down)
+        pcall(firesignal, b.Activated)
+        pcall(firesignal, b.MouseButton1Click)
+        pcall(firesignal, b.MouseButton1Up)
+        return true
+    elseif hasGetConn then
+        local fired = false
+        for _, sig in ipairs({ b.Activated, b.MouseButton1Click, b.MouseButton1Down }) do
+            for _, c in ipairs(getconnections(sig)) do
+                fired = true
+                pcall(function() c:Fire() end)
+            end
+        end
+        return fired
     end
-    return Round(x), Round(y)
+    return false
 end
 
-local function TouchDown(id, x, y)
-    local vx, vy = TouchPoint(x, y)
-    local ok = pcall(function() VIM:SendTouchEvent(id, vx, vy, true) end)
-    if not ok then
-        pcall(function() VIM:SendTouchEvent(vx, vy, true) end)
+local function ClickAt(x, y)
+    local inset = GuiService:GetGuiInset()
+    local pg = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local seen = {}
+        for _, yy in ipairs({ y, y - inset.Y }) do
+            local ok, list = pcall(function() return pg:GetGuiObjectsAtPosition(x, yy) end)
+            if ok and list then
+                for _, g in ipairs(list) do
+                    if not seen[g] and g:IsA("GuiButton") and g.Visible then
+                        seen[g] = true
+                        if FireButton(g) then return true end
+                    end
+                end
+            end
+        end
     end
-    heldTouches[id] = { x = vx, y = vy }
+    local cam = workspace.CurrentCamera
+    if cam and (hasFireCD or hasFirePP) then
+        local ok, ray = pcall(function() return cam:ScreenPointToRay(x, y - inset.Y) end)
+        if ok and ray then
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = { Players.LocalPlayer.Character }
+            local hit = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+            if hit and hit.Instance then
+                local node = hit.Instance
+                for _ = 1, 6 do
+                    if not node then break end
+                    local cd = node:FindFirstChildOfClass("ClickDetector")
+                    if cd and hasFireCD then pcall(fireclickdetector, cd) return true end
+                    local pp = node:FindFirstChildOfClass("ProximityPrompt")
+                    if pp and hasFirePP then pcall(fireproximityprompt, pp) return true end
+                    node = node.Parent
+                end
+            end
+        end
+    end
+    if hasTouch then
+        local vx, vy = Round(x - inset.X), Round(y - inset.Y)
+        pcall(function() VIM:SendTouchEvent(1, vx, vy, true) end)
+        task.wait(0.03)
+        pcall(function() VIM:SendTouchEvent(1, vx, vy, false) end)
+        return true
+    end
+    return false
 end
 
 ReleaseAllTouches = function()
-    for id, p in pairs(heldTouches) do
-        local ok = pcall(function() VIM:SendTouchEvent(id, p.x, p.y, false) end)
-        if not ok then
-            pcall(function() VIM:SendTouchEvent(p.x, p.y, false) end)
-        end
-    end
     heldTouches = {}
 end
 
@@ -2114,13 +2165,10 @@ task.spawn(function()
                     local waitMs = state.DelayMS
                     if step and #step.zones > 0 then
                         waitMs = math.huge
-                        for i, z in ipairs(step.zones) do
-                            local id = (i % 10) + 1
-                            TouchDown(id, z.x + z.w / 2, z.y + z.h / 2)
+                        for _, z in ipairs(step.zones) do
+                            ClickAt(Round(z.x + z.w / 2), Round(z.y + z.h / 2))
                             waitMs = math.min(waitMs, z.ms or state.DelayMS)
                         end
-                        task.wait(0.03)
-                        ReleaseAllTouches()
                     end
                     task.wait(math.max(waitMs, 1) / 1000)
                 else
@@ -2128,21 +2176,15 @@ task.spawn(function()
                 end
             else
                 local m = UIS:GetMouseLocation()
-                pcall(function()
-                    VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 0)
-                end)
+                pcall(function() VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 0) end)
                 task.wait()
-                pcall(function()
-                    VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 0)
-                end)
+                pcall(function() VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 0) end)
                 task.wait(math.max(state.DelayMS, 1) / 1000)
             end
         else
-            ReleaseAllTouches()
             task.wait(0.08)
         end
     end
-    ReleaseAllTouches()
 end)
 
 local lastVp = Viewport()
