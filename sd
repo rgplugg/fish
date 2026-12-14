@@ -36,6 +36,7 @@ local state = {
     Keybind = Enum.KeyCode.X,
     UseOrb = true,
     BlockPass = false,
+    MenuOpacity = 1,
     Zone = nil,
     ClickZones = {},
     ClickPlan = {},
@@ -44,6 +45,7 @@ shared.AutoClicker = state
 
 local alive = true
 local acOpen = false
+local collapsed = false
 local nextCid = 1
 local Conns = {}
 local function Bind(sig, fn, list)
@@ -227,6 +229,29 @@ local function Icon(parent, id, size, x, y, color)
     end
     return img
 end
+local function FadeOverlay(ov)
+    if not ov then return end
+    for _, d in ipairs(ov:GetDescendants()) do
+        if d:IsA("TextButton") then
+            d.Active = false
+            Tw(d, .2, { BackgroundTransparency = 1 })
+        elseif d:IsA("TextLabel") then
+            Tw(d, .2, { TextTransparency = 1 })
+        elseif d:IsA("TextBox") then
+            Tw(d, .2, { TextTransparency = 1, BackgroundTransparency = 1 })
+        elseif d:IsA("ImageLabel") then
+            Tw(d, .2, { ImageTransparency = 1 })
+        elseif d:IsA("Frame") then
+            Tw(d, .2, { BackgroundTransparency = 1 })
+        elseif d:IsA("CanvasGroup") then
+            Tw(d, .2, { GroupTransparency = 1 })
+        elseif d:IsA("UIStroke") then
+            Tw(d, .2, { Transparency = 1 })
+        end
+    end
+    Tw(ov, .22, { BackgroundTransparency = 1 })
+    task.delay(.26, function() if ov then ov:Destroy() end end)
+end
 
 local function ResolveParent()
     local ok, hui = pcall(function() return gethui and gethui() end)
@@ -258,6 +283,12 @@ local function BaseScale()
 end
 local function CurrentScale()
     return BaseScale() * (isMobile and SIZE_STEPS[sizeIdx] or 1)
+end
+local function MenuGroupT()
+    return 1 - state.MenuOpacity
+end
+local function MenuStrokeT()
+    return 1 - .45 * state.MenuOpacity
 end
 
 local function DefaultZone()
@@ -867,6 +898,18 @@ if isMobile then
     end)
 end
 
+local opacityY = isMobile and 206 or 92
+Txt(pageSettings, "Menu opacity", 10, FONT_B, C.sub, {
+    Position = UDim2.fromOffset(2, opacityY), Size = UDim2.new(1, 0, 0, 12),
+})
+Slider(pageSettings, opacityY + 14, "%", 20, 100, 100, function(v)
+    state.MenuOpacity = v / 100
+    if menuVisible and not collapsed then
+        card.GroupTransparency = MenuGroupT()
+        winStroke.Transparency = MenuStrokeT()
+    end
+end, nil, C.green)
+
 local tabs = {}
 local function SelectTab(name)
     for tName, t in pairs(tabs) do
@@ -911,7 +954,7 @@ local function UpdateBlocker()
         blocker = nil
     end
     local need = isMobile and (not state.UseOrb) and state.BlockPass
-        and (not G.__FurryAC_EditorOpen) and (not acOpen)
+        and (not G.__FurryAC_EditorOpen) and (not acOpen) and (not collapsed)
     if need then
         local z = state.Zone
         blocker = Btn(gui, {
@@ -1003,17 +1046,30 @@ Drag(orbHandle, orb, {
     end,
 })
 
-local zoneHintPending = false
-local prevZoneMode = false
+local strip = New("CanvasGroup", {
+    Size = UDim2.fromOffset(150, 44), BackgroundTransparency = 1,
+    GroupTransparency = 1, Visible = false, ZIndex = 35, Parent = gui,
+})
+local stripBar = New("Frame", {
+    Size = UDim2.fromOffset(120, 6), AnchorPoint = Vector2.new(.5, .5),
+    Position = UDim2.fromScale(.5, .5), BackgroundColor3 = C.white, Parent = strip,
+})
+Corner(stripBar, 3)
+local stripHit = Btn(strip, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+local function PlaceStrip()
+    local vp = Viewport()
+    strip.Position = UDim2.fromOffset(Round(vp.X / 2 - 75), Round(vp.Y - 96 - 22))
+end
+local Collapse, Expand
 
 SetMenu = function(visible)
-    if G.__FurryAC_EditorOpen or acOpen then return end
+    if G.__FurryAC_EditorOpen or acOpen or collapsed then return end
     if menuVisible == visible then return end
     menuVisible = visible
     if visible then
         root.Visible = true
-        Tw(card, .28, { GroupTransparency = 0 })
-        Tw(winStroke, .28, { Transparency = .55 })
+        Tw(card, .28, { GroupTransparency = MenuGroupT() })
+        Tw(winStroke, .28, { Transparency = MenuStrokeT() })
         Tw(winScale, .32, { Scale = CurrentScale() }, Enum.EasingStyle.Back)
         HideOrb()
         KillHighlight()
@@ -1034,6 +1090,68 @@ SetMenu = function(visible)
         end
     end
 end
+
+Collapse = function()
+    if not isMobile or collapsed then return end
+    collapsed = true
+    activeDrag = nil
+    Tw(card, .24, { GroupTransparency = 1 })
+    Tw(winStroke, .24, { Transparency = 1 })
+    Tw(winScale, .24, { Scale = CurrentScale() * .82 })
+    task.delay(.26, function()
+        if alive and collapsed then root.Visible = false end
+    end)
+    PlaceStrip()
+    strip.Visible = true
+    Tw(strip, .28, { GroupTransparency = 0 })
+    UpdateBlocker()
+end
+Expand = function()
+    if not collapsed then return end
+    collapsed = false
+    Tw(strip, .18, { GroupTransparency = 1 })
+    task.delay(.2, function()
+        if alive and not collapsed then strip.Visible = false end
+    end)
+    root.Visible = true
+    root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+    Tw(card, .26, { GroupTransparency = MenuGroupT() })
+    Tw(winStroke, .26, { Transparency = MenuStrokeT() })
+    Tw(winScale, .3, { Scale = CurrentScale() }, Enum.EasingStyle.Back)
+    UpdateBlocker()
+end
+
+do
+    local sStart, sMoved = nil, 0
+    Bind(stripHit.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            sStart = input.Position
+            sMoved = 0
+        end
+    end)
+    Bind(UIS.InputChanged, function(input)
+        if not sStart then return end
+        if input.UserInputType ~= Enum.UserInputType.Touch
+            and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local d = input.Position - sStart
+        sMoved = math.max(sMoved, math.abs(d.X) + math.abs(d.Y))
+        if d.Y < -26 then
+            sStart = nil
+            Expand()
+        end
+    end)
+    Bind(UIS.InputEnded, function(input)
+        if not sStart then return end
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local m = sMoved
+            sStart = nil
+            if m < 10 then Expand() end
+        end
+    end)
+end
+
 Bind(dashBtn.Activated, function() SetMenu(false) end)
 Bind(squareBtn.Activated, function()
     if not isMobile then return end
@@ -1050,27 +1168,87 @@ function ApplyScale(anim)
     winPos.x = Clamp(cx - W * new / 2, 0, math.max(0, vp.X - W * new))
     winPos.y = Clamp(cy - H * new / 2, 0, math.max(0, vp.Y - H * new))
     root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
-    if anim and menuVisible then
+    if anim and menuVisible and not collapsed then
         Tw(winScale, .25, { Scale = new }, Enum.EasingStyle.Back)
     else
-        winScale.Scale = menuVisible and new or new * .92
+        winScale.Scale = (menuVisible and not collapsed) and new or new * .92
     end
 end
-Drag(headerDrag, root, {
-    getSize = function()
-        local s = CurrentScale()
-        return W * s, H * s
-    end,
-    onMove = function()
-        winPos.x = root.Position.X.Offset
-        winPos.y = root.Position.Y.Offset
-    end,
-})
+
+if isMobile then
+    local g = nil
+    Bind(headerDrag.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            g = {
+                input = input, start = input.Position,
+                startPos = Vector2.new(winPos.x, winPos.y),
+                mode = nil, progress = 0,
+            }
+        end
+    end)
+    Bind(UIS.InputChanged, function(input)
+        if not g or collapsed then return end
+        local ok = (input == g.input)
+            or (g.input.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not ok then return end
+        local d = input.Position - g.start
+        if not g.mode then
+            if math.abs(d.X) > 12 or math.abs(d.Y) > 12 then
+                g.mode = (d.Y > 0 and math.abs(d.Y) > math.abs(d.X)) and "collapse" or "move"
+            else
+                return
+            end
+        end
+        if g.mode == "move" then
+            local s = CurrentScale()
+            local vp = Viewport()
+            winPos.x = Clamp(g.startPos.X + d.X, 0, math.max(0, vp.X - W * s))
+            winPos.y = Clamp(g.startPos.Y + d.Y, 0, math.max(0, vp.Y - H * s))
+            root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+        else
+            g.progress = Clamp(d.Y / 170, 0, 1)
+            card.GroupTransparency = MenuGroupT() + state.MenuOpacity * g.progress
+            winStroke.Transparency = MenuStrokeT() + (1 - MenuStrokeT()) * g.progress
+            winScale.Scale = CurrentScale() * (1 - .14 * g.progress)
+            root.Position = UDim2.fromOffset(Round(g.startPos.X), Round(g.startPos.Y + d.Y * .25))
+        end
+    end)
+    Bind(UIS.InputEnded, function(input)
+        if not g then return end
+        local ok = (input == g.input)
+            or (g.input.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1)
+        if not ok then return end
+        local mode, prog = g.mode, g.progress
+        g = nil
+        if mode == "collapse" and prog > .45 then
+            Collapse()
+        elseif menuVisible and not collapsed then
+            root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+            Tw(card, .2, { GroupTransparency = MenuGroupT() })
+            Tw(winStroke, .2, { Transparency = MenuStrokeT() })
+            Tw(winScale, .2, { Scale = CurrentScale() })
+        end
+    end)
+else
+    Drag(headerDrag, root, {
+        getSize = function()
+            local s = CurrentScale()
+            return W * s, H * s
+        end,
+        onMove = function()
+            winPos.x = root.Position.X.Offset
+            winPos.y = root.Position.Y.Offset
+        end,
+    })
+end
 
 local editorConns = {}
 local editorOverlay = nil
 local draft = nil
-local handle, sizeLbl, sliderX, sliderY, sliderW, sliderH, panel, panelStroke
+local handle, handleRing, sizeLbl, sliderX, sliderY, sliderW, sliderH, panel, panelStroke
 local panelRevealed = false
 local panelW = 360
 
@@ -1081,6 +1259,8 @@ end
 local function SyncHandle()
     handle.Position = UDim2.fromOffset(draft.x, draft.y)
     handle.Size = UDim2.fromOffset(draft.w, draft.h)
+    handleRing.Position = UDim2.fromOffset(draft.x - 5, draft.y - 5)
+    handleRing.Size = UDim2.fromOffset(draft.w + 10, draft.h + 10)
     sizeLbl.Text = draft.w .. " × " .. draft.h
 end
 local function RevealPanel()
@@ -1116,18 +1296,7 @@ local function CloseEditor()
     local ov = editorOverlay
     editorOverlay = nil
     sliderX, sliderY, sliderW, sliderH = nil, nil, nil, nil
-    if ov then
-        for _, d in ipairs(ov:GetDescendants()) do
-            if d:IsA("TextButton") then
-                d.Active = false
-                d.Visible = false
-            end
-        end
-        if handle then handle.Visible = false end
-        if panel then panel.Visible = false end
-        Tw(ov, .22, { BackgroundTransparency = 1 })
-        task.delay(.24, function() if ov then ov:Destroy() end end)
-    end
+    FadeOverlay(ov)
     UpdateBlocker()
 end
 G.__FurryAC_CloseEditor = CloseEditor
@@ -1180,16 +1349,22 @@ local function OpenEditor()
         })
     end
 
+    handleRing = New("Frame", {
+        BackgroundTransparency = 1, ZIndex = 52, Parent = editorOverlay,
+    })
+    Corner(handleRing, 15)
+    Stroke(handleRing, C.white, 2, .2)
+
     handle = Btn(editorOverlay, {
         BackgroundColor3 = C.green, BackgroundTransparency = .82, ZIndex = 52,
     })
     Corner(handle, 10)
     Stroke(handle, C.green, 2)
-    Txt(handle, "ZONE", 10, FONT_B, C.green, {
+    Txt(handle, "TRIGGER", 10, FONT_B, C.white, {
         Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, .5, -14),
         TextXAlignment = Enum.TextXAlignment.Center,
     })
-    sizeLbl = Txt(handle, "", 9, FONT_M, C.text, {
+    sizeLbl = Txt(handle, "", 9, FONT_M, C.white, {
         Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, .5, 1),
         TextXAlignment = Enum.TextXAlignment.Center,
     })
@@ -1268,6 +1443,7 @@ local function OpenEditor()
             draft.y = handle.Position.Y.Offset
             sliderX.Set(draft.x, false)
             sliderY.Set(draft.y, false)
+            SyncHandle()
             if moved > 4 then RevealPanel() end
         end,
         onEnd = function(moved)
@@ -1284,7 +1460,7 @@ local acOverlay = nil
 local draftAC = {}
 local selectedCid = nil
 local acHandles = {}
-local acPanel, acPanelStroke, acPage1, acPage2, acTitleLbl, acSaveBtn, acSaveLbl, acSaveIcon
+local acPanel, acPanelStroke, acPage1, acPage2, acTitleLbl, acSaveBtn
 local acSliderX, acSliderY, acSliderW, acSliderH
 local acSeqStepper, acMsStepper
 local acDot1, acDot2
@@ -1292,6 +1468,7 @@ local acPanelRevealed = false
 local acPanelW = 360
 local acPage = 1
 local acAccent = C.blue
+local acPageToken = 0
 
 local function DisconnectAC()
     for _, c in ipairs(acConns) do pcall(function() c:Disconnect() end) end
@@ -1309,16 +1486,35 @@ local function SelectedIndex()
     end
     return 0
 end
-local function ACAccentNow()
-    local z = SelectedZone()
-    return z and ZoneColor(z) or C.blue
-end
-local function ACSetPage(p)
+local function ACSetPage(p, dir, instant)
+    dir = dir or (p == 2 and 1 or -1)
     acPage = p
-    if acPage1 then acPage1.Visible = (p == 1) end
-    if acPage2 then acPage2.Visible = (p == 2) end
-    if acDot1 then acDot1.BackgroundColor3 = (p == 1) and acAccent or C.strokeHi end
-    if acDot2 then acDot2.BackgroundColor3 = (p == 2) and acAccent or C.strokeHi end
+    acPageToken = acPageToken + 1
+    local tok = acPageToken
+    local inc = p == 1 and acPage1 or acPage2
+    local out = p == 1 and acPage2 or acPage1
+    if instant then
+        inc.Visible = true
+        inc.GroupTransparency = 0
+        inc.Position = UDim2.fromOffset(0, 0)
+        out.Visible = false
+        out.GroupTransparency = 1
+        out.Position = UDim2.fromOffset(0, 0)
+    else
+        inc.Visible = true
+        inc.GroupTransparency = 1
+        inc.Position = UDim2.fromOffset(dir * 46, 0)
+        Tw(inc, .22, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) })
+        Tw(out, .18, { GroupTransparency = 1, Position = UDim2.fromOffset(-dir * 46, 0) })
+        task.delay(.2, function()
+            if acPageToken == tok then
+                out.Visible = false
+                out.Position = UDim2.fromOffset(0, 0)
+            end
+        end)
+    end
+    if acDot1 then Tw(acDot1, .18, { BackgroundColor3 = (p == 1) and acAccent or C.strokeHi }) end
+    if acDot2 then Tw(acDot2, .18, { BackgroundColor3 = (p == 2) and acAccent or C.strokeHi }) end
 end
 local function ACSyncMs()
     local z = SelectedZone()
@@ -1345,7 +1541,6 @@ local function ACSyncSliders()
         acMsStepper.SetColor(acAccent)
     end
     if acSaveBtn then Tw(acSaveBtn, .18, { BackgroundColor3 = acAccent }) end
-    if acTitleLbl then acTitleLbl.Text = "Autoclick zone" end
     if acDot1 then acDot1.BackgroundColor3 = (acPage == 1) and acAccent or C.strokeHi end
     if acDot2 then acDot2.BackgroundColor3 = (acPage == 2) and acAccent or C.strokeHi end
 end
@@ -1454,17 +1649,7 @@ local function CloseACEditor()
     acSliderX, acSliderY, acSliderW, acSliderH = nil, nil, nil, nil
     acSeqStepper, acMsStepper = nil, nil
     acHandles = {}
-    if ov then
-        for _, d in ipairs(ov:GetDescendants()) do
-            if d:IsA("TextButton") then
-                d.Active = false
-                d.Visible = false
-            end
-        end
-        if acPanel then acPanel.Visible = false end
-        Tw(ov, .22, { BackgroundTransparency = 1 })
-        task.delay(.24, function() if ov then ov:Destroy() end end)
-    end
+    FadeOverlay(ov)
     UpdateBlocker()
 end
 
@@ -1577,7 +1762,7 @@ local function OpenACEditor()
         local d = input.Position - swipeStart
         if math.abs(d.X) > 42 and math.abs(d.Y) < 26 then
             swipeFired = true
-            ACSetPage(acPage == 1 and 2 or 1)
+            ACSetPage(acPage == 1 and 2 or 1, d.X < 0 and 1 or -1)
         end
     end, acConns)
     Bind(UIS.InputEnded, function(input)
@@ -1587,13 +1772,17 @@ local function OpenACEditor()
         end
     end, acConns)
 
-    acPage1 = New("Frame", {
+    local clip = New("Frame", {
         Size = UDim2.new(1, 0, 0, 150), Position = UDim2.fromOffset(0, 30),
         BackgroundTransparency = 1, ClipsDescendants = true, Parent = acPanel,
     })
-    acPage2 = New("Frame", {
-        Size = UDim2.new(1, 0, 0, 150), Position = UDim2.fromOffset(0, 30),
-        BackgroundTransparency = 1, ClipsDescendants = true, Visible = false, Parent = acPanel,
+    acPage1 = New("CanvasGroup", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        GroupTransparency = 0, Parent = clip,
+    })
+    acPage2 = New("CanvasGroup", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        GroupTransparency = 1, Visible = false, Parent = clip,
     })
 
     acSliderX = Slider(acPage1, 0, "X", 0, vp.X - 64, 0, function(v)
@@ -1669,8 +1858,8 @@ local function OpenACEditor()
         BackgroundColor3 = acAccent,
     })
     Corner(acSaveBtn, 9)
-    acSaveIcon = Icon(acSaveBtn, Icons.Check, 12, 12, 10, C.bg0)
-    acSaveLbl = Txt(acSaveBtn, "Save", 12, FONT_B, C.bg0, {
+    Icon(acSaveBtn, Icons.Check, 12, 12, 10, C.bg0)
+    Txt(acSaveBtn, "Save", 12, FONT_B, C.bg0, {
         Position = UDim2.fromOffset(30, 0), Size = UDim2.fromOffset(bw - 36, 32),
     })
     Bind(acSaveBtn.Activated, function()
@@ -1701,7 +1890,7 @@ local function OpenACEditor()
     end, acConns)
 
     ACRenderHandles()
-    ACSetPage(1)
+    ACSetPage(1, 1, true)
     if #draftAC > 0 then
         ACSyncSliders()
     end
@@ -1727,7 +1916,7 @@ function RefreshMode()
     end
     prevZoneMode = zoneMode
     UpdateBlocker()
-    if not menuVisible then
+    if not menuVisible and not collapsed then
         if state.UseOrb then
             if not orbVisible then ShowOrb() end
         else
@@ -1762,11 +1951,11 @@ Bind(UIS.InputBegan, function(input)
         end
         if UIS:GetFocusedTextBox() then return end
         if input.KeyCode == state.Keybind then
-            SetMenu(not menuVisible)
+            if collapsed then Expand() else SetMenu(not menuVisible) end
         end
         return
     end
-    if not isMobile or state.UseOrb or G.__FurryAC_EditorOpen or acOpen then return end
+    if not isMobile or state.UseOrb or G.__FurryAC_EditorOpen or acOpen or collapsed then return end
     if input.UserInputType ~= Enum.UserInputType.Touch
         and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
     if UIS:GetFocusedTextBox() then return end
@@ -1821,6 +2010,7 @@ local function OnViewport()
     winPos.y = winPos.y * fy
     lastVp = vp
     ApplyScale(false)
+    PlaceStrip()
     UpdateBlocker()
     if G.__FurryAC_EditorOpen then RefreshEditorRanges() end
     KillHighlight()
@@ -1872,6 +2062,15 @@ end)
 local controller = {
     Unload = Unload,
     Toggle = function() SetMenu(not menuVisible) end,
+    Collapse = Collapse,
+    Expand = Expand,
+    SetOpacity = function(v)
+        state.MenuOpacity = Clamp(v, .2, 1)
+        if menuVisible and not collapsed then
+            card.GroupTransparency = MenuGroupT()
+            winStroke.Transparency = MenuStrokeT()
+        end
+    end,
     SetDelay = function(ms)
         state.DelayMS = Clamp(math.floor(ms), 1, 10000)
         for _, z in ipairs(state.ClickZones) do z.ms = nil end
@@ -1895,8 +2094,8 @@ do
     root.Position = UDim2.fromOffset(winPos.x, winPos.y)
     winScale.Scale = s * .85
     Tw(winScale, .45, { Scale = s }, Enum.EasingStyle.Back)
-    Tw(card, .35, { GroupTransparency = 0 })
-    Tw(winStroke, .35, { Transparency = .55 })
+    Tw(card, .35, { GroupTransparency = MenuGroupT() })
+    Tw(winStroke, .35, { Transparency = MenuStrokeT() })
 end
 SelectTab("Main")
 UpdateStatus()
@@ -1904,3 +2103,4 @@ UpdateACCount()
 RefreshPlan()
 RefreshMode()
 UpdateBlocker()
+PlaceStrip()
