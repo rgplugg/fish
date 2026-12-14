@@ -186,7 +186,7 @@ local winPos = { x = 0, y = 0 }
 local function BaseScale()
     local vp = Viewport()
     if isMobile then
-        return Clamp(math.min(vp.X / 700, vp.Y / 480), .6, 1.0)
+        return Clamp(math.min(vp.X / 700, vp.Y / 480), .6, 1.0) * .95
     end
     return Clamp(math.min(vp.X / 1250, vp.Y / 800), .8, 1.35)
 end
@@ -784,7 +784,7 @@ local function SpinHighlight()
         BackgroundTransparency = 1, ZIndex = 25, Parent = gui,
     })
     Corner(f, 14)
-    local st = Stroke(f, C.green, 3)
+    local st = Stroke(f, C.green, 2)
     local grad = New("UIGradient", {
         Color = ColorSequence.new(C.green, C.blue),
         Transparency = NumberSequence.new({
@@ -795,8 +795,8 @@ local function SpinHighlight()
         Parent = st,
     })
     highlight = f
-    Tw(grad, 2, { Rotation = 720 }, Enum.EasingStyle.Linear)
-    task.delay(2, function()
+    Tw(grad, 2.4, { Rotation = 480 }, Enum.EasingStyle.Linear)
+    task.delay(2.4, function()
         if alive and highlight == f then
             Tw(st, .3, { Transparency = 1 })
             task.delay(.32, function()
@@ -1140,14 +1140,19 @@ Bind(UIS.InputBegan, function(input)
     if input.UserInputType ~= Enum.UserInputType.Touch
         and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
     if UIS:GetFocusedTextBox() then return end
-    local p = input.Position
+    local inset = GuiService:GetGuiInset()
+    local raw = Vector2.new(input.Position.X, input.Position.Y)
+    local adj = Vector2.new(raw.X + inset.X, raw.Y + inset.Y)
     local z = state.Zone
-    if not InRect(p, z.x, z.y, z.w, z.h) then return end
+    local function InZone(p) return InRect(p, z.x, z.y, z.w, z.h) end
+    if not (InZone(raw) or InZone(adj)) then return end
     if menuVisible then
         local s = CurrentScale()
-        if InRect(p, winPos.x, winPos.y, W * s, H * s) then return end
+        local function InWin(p) return InRect(p, winPos.x, winPos.y, W * s, H * s) end
+        if InWin(raw) or InWin(adj) then return end
     end
-    if orbVisible and InRect(p, orbPos.x, orbPos.y, orbSize, orbSize) then return end
+    local function InOrb(p) return InRect(p, orbPos.x, orbPos.y, orbSize, orbSize) end
+    if orbVisible and (InOrb(raw) or InOrb(adj)) then return end
     local now = os.clock()
     table.insert(taps, now)
     while #taps > 0 and now - taps[1] > 0.6 do
