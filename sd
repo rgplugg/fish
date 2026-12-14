@@ -1,1 +1,2270 @@
-в
+local ReleaseAllTouches
+local ResetCursor
+
+local Hooks = {}
+
+function Hooks.OnToggle(enabled)
+    if enabled then
+        if ResetCursor then ResetCursor() end
+    else
+        if ReleaseAllTouches then ReleaseAllTouches() end
+    end
+end
+
+function Hooks.OnDelayChanged(ms)
+end
+
+function Hooks.OnZonesChanged(zones, plan)
+    if ResetCursor then ResetCursor() end
+end
+
+function Hooks.OnUnload()
+    if ReleaseAllTouches then ReleaseAllTouches() end
+end
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local GuiService = game:GetService("GuiService")
+local ContentProvider = game:GetService("ContentProvider")
+local VIM = game:GetService("VirtualInputManager")
+
+while not workspace.CurrentCamera do task.wait() end
+local camera = workspace.CurrentCamera
+
+local FORCE_MOBILE = false
+local isMobile = FORCE_MOBILE or (UIS.TouchEnabled and not UIS.KeyboardEnabled)
+
+local G = (getgenv and getgenv()) or shared
+if G.__FurryAutoclicker and G.__FurryAutoclicker.Unload then
+    pcall(G.__FurryAutoclicker.Unload)
+end
+
+local state = {
+    Enabled = false,
+    DelayMS = 50,
+    TapsToToggle = 2,
+    Keybind = Enum.KeyCode.X,
+    ClickKeybind = Enum.KeyCode.F,
+    UseOrb = true,
+    BlockPass = false,
+    EditorOpacity = 1,
+    Zone = nil,
+    ClickZones = {},
+    ClickPlan = {},
+}
+shared.AutoClicker = state
+
+local alive = true
+local acOpen = false
+local collapsed = false
+local nextCid = 1
+local Conns = {}
+local function Bind(sig, fn, list)
+    local c = sig:Connect(fn)
+    table.insert(list or Conns, c)
+    return c
+end
+local function SafeHook(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then warn("[autoclicker] hook error: " .. tostring(err)) end
+end
+
+local function Viewport() return camera.ViewportSize end
+local function Clamp(v, a, b) return math.max(a, math.min(b, v)) end
+local function Round(v) return math.floor(v + 0.5) end
+local function CopyZones(list)
+    local out = {}
+    for i, z in ipairs(list) do
+        out[i] = { x = z.x, y = z.y, w = z.w, h = z.h, ms = z.ms, seq = z.seq, cid = z.cid, hue = z.hue }
+    end
+    return out
+end
+local function ZoneColor(z)
+    return Color3.fromHSV(z.hue or 0.55, .78, 1)
+end
+local function NewHue()
+    local used = {}
+    for _, z in ipairs(state.ClickZones) do used[#used + 1] = z.hue end
+    local best, bestDist = math.random(), -1
+    for _ = 1, 24 do
+        local h = math.random()
+        local d = 1
+        for _, u in ipairs(used) do
+            local diff = math.abs(h - u)
+            diff = math.min(diff, 1 - diff)
+            d = math.min(d, diff)
+        end
+        if d > bestDist then best, bestDist = h, d end
+    end
+    return best
+end
+
+local function BuildClickPlan(zones)
+    local groups = {}
+    local maxSeq = 0
+    for _, z in ipairs(zones) do
+        local s = math.max(1, math.floor(z.seq or 1))
+        maxSeq = math.max(maxSeq, s)
+        groups[s] = groups[s] or {}
+        groups[s][#groups[s] + 1] = {
+            x = z.x, y = z.y, w = z.w, h = z.h,
+            ms = z.ms or state.DelayMS,
+            seq = s, cid = z.cid,
+        }
+    end
+    local plan = {}
+    for s = 1, maxSeq do
+        plan[#plan + 1] = { seq = s, zones = groups[s] or {} }
+    end
+    return plan
+end
+local function RefreshPlan()
+    state.ClickPlan = BuildClickPlan(state.ClickZones)
+    SafeHook(Hooks.OnZonesChanged, state.ClickZones, state.ClickPlan)
+end
+local function NewClickCursor()
+    local i = 0
+    return function()
+        local plan = state.ClickPlan
+        if #plan == 0 then return nil end
+        i = i % #plan + 1
+        return plan[i]
+    end
+end
+
+local C = {
+    bg0 = Color3.fromHex("#0B0D10"),
+    bg1 = Color3.fromHex("#101216"),
+    bg2 = Color3.fromHex("#14171C"),
+    card = Color3.fromHex("#1B1F26"),
+    cardHi = Color3.fromHex("#232833"),
+    stroke = Color3.fromHex("#262C35"),
+    strokeHi = Color3.fromHex("#3A414C"),
+    text = Color3.fromHex("#F2F5F7"),
+    sub = Color3.fromHex("#8A93A0"),
+    green = Color3.fromHex("#22C55E"),
+    greenDk = Color3.fromHex("#16A34A"),
+    blue = Color3.fromHex("#3B82F6"),
+    blueHi = Color3.fromHex("#60A5FA"),
+    red = Color3.fromHex("#EF4444"),
+    redBg = Color3.fromHex("#331B1F"),
+    amber = Color3.fromHex("#F59E0B"),
+    white = Color3.fromHex("#FFFFFF"),
+    off = Color3.fromHex("#3A414C"),
+}
+local FONT_B = Enum.Font.GothamBold
+local FONT_M = Enum.Font.GothamMedium
+local FONT_R = Enum.Font.Gotham
+
+local Icons = {
+    Logo = "rbxassetid://6031225816",
+    Main = "rbxassetid://6026568198",
+    Settings = "rbxassetid://6031280882",
+    Unload = "rbxassetid://6031265976",
+    Zone = "rbxassetid://6031225816",
+    Check = "rbxassetid://6031091004",
+    Close = "rbxassetid://6031094678",
+    Maximize = "rbxasset://textures/ui/Settings/MenuBarIcons/FullscreenTab.png",
+}
+local IconFallback = {
+    [Icons.Logo] = "rbxasset://textures/ui/TopBar/roblox.png",
+    [Icons.Main] = "rbxasset://textures/ui/Settings/MenuBarIcons/PlayersTabIcon.png",
+    [Icons.Settings] = "rbxasset://textures/ui/Settings/MenuBarIcons/GameSettingsTab.png",
+    [Icons.Unload] = "rbxasset://textures/ui/Settings/MenuBarIcons/LeaveGameTab.png",
+    [Icons.Zone] = "rbxasset://textures/ui/Settings/MenuBarIcons/FullscreenTab.png",
+    [Icons.Check] = "rbxasset://textures/ui/Settings/MenuBarIcons/GameSettingsTab.png",
+    [Icons.Close] = "rbxasset://textures/ui/Settings/MenuBarIcons/LeaveGameTab.png",
+}
+
+local function New(class, props)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        if k ~= "Parent" then inst[k] = v end
+    end
+    if props and props.Parent then inst.Parent = props.Parent end
+    return inst
+end
+local function Corner(p, r)
+    return New("UICorner", { CornerRadius = UDim.new(0, r), Parent = p })
+end
+local function Stroke(p, color, thick, trans)
+    return New("UIStroke", {
+        Color = color, Thickness = thick or 1,
+        Transparency = trans or 0, Parent = p,
+    })
+end
+local function Tw(inst, t, props, style, dir)
+    local tw = TweenService:Create(
+        inst,
+        TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out),
+        props
+    )
+    tw:Play()
+    return tw
+end
+local function Txt(parent, text, size, font, color, props)
+    local p = {
+        BackgroundTransparency = 1, Text = text, TextSize = size,
+        Font = font, TextColor3 = color, TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center, Parent = parent,
+    }
+    for k, v in pairs(props or {}) do p[k] = v end
+    return New("TextLabel", p)
+end
+local function Btn(parent, props)
+    local p = {
+        BackgroundColor3 = C.card, AutoButtonColor = false, Text = "",
+        BorderSizePixel = 0, Parent = parent,
+    }
+    for k, v in pairs(props or {}) do p[k] = v end
+    return New("TextButton", p)
+end
+local function Scrim(parentGui, z)
+    return New("TextButton", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 1, AutoButtonColor = false, Text = "",
+        Active = true, Selectable = false, BorderSizePixel = 0,
+        ZIndex = z, Parent = parentGui,
+    })
+end
+local function Hover(btn, normal, hi)
+    Bind(btn.MouseEnter, function() Tw(btn, .15, { BackgroundColor3 = hi }) end)
+    Bind(btn.MouseLeave, function() Tw(btn, .15, { BackgroundColor3 = normal }) end)
+end
+local function Icon(parent, id, size, x, y, color)
+    local img = New("ImageLabel", {
+        BackgroundTransparency = 1, Image = id, ImageColor3 = color or C.text,
+        Size = UDim2.fromOffset(size, size), Position = UDim2.fromOffset(x, y),
+        ScaleType = Enum.ScaleType.Fit, Parent = parent,
+    })
+    local fb = IconFallback[id]
+    if fb then
+        task.spawn(function()
+            pcall(function() ContentProvider:PreloadAsync({ img }) end)
+            if alive and img.Parent and not img.IsLoaded then
+                img.Image = fb
+            end
+        end)
+    end
+    return img
+end
+local function FadeOverlay(ov)
+    if not ov then return end
+    for _, d in ipairs(ov:GetDescendants()) do
+        if d:IsA("TextButton") then
+            d.Active = false
+            Tw(d, .2, { BackgroundTransparency = 1 })
+        elseif d:IsA("TextLabel") then
+            Tw(d, .2, { TextTransparency = 1 })
+        elseif d:IsA("TextBox") then
+            Tw(d, .2, { TextTransparency = 1, BackgroundTransparency = 1 })
+        elseif d:IsA("ImageLabel") then
+            Tw(d, .2, { ImageTransparency = 1 })
+        elseif d:IsA("Frame") then
+            Tw(d, .2, { BackgroundTransparency = 1 })
+        elseif d:IsA("CanvasGroup") then
+            Tw(d, .2, { GroupTransparency = 1 })
+        elseif d:IsA("UIStroke") then
+            Tw(d, .2, { Transparency = 1 })
+        end
+    end
+    Tw(ov, .22, { BackgroundTransparency = 1 })
+    task.delay(.26, function()
+        if ov then
+            if ov:IsA("GuiButton") then ov.Active = false end
+            ov:Destroy()
+        end
+    end)
+end
+
+local function ResolveParent()
+    local ok, hui = pcall(function() return gethui and gethui() end)
+    if ok and hui then return hui end
+    local ok2, core = pcall(function() return game:GetService("CoreGui") end)
+    if ok2 and core then return core end
+    return Players.LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local gui = New("ScreenGui", {
+    Name = "FurryAutoclicker",
+    IgnoreGuiInset = true, ResetOnSpawn = false,
+    DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = ResolveParent(),
+})
+
+local W, H = 560, 360
+local HEADER_H, SIDE_W, PAD = 52, 150, 10
+local SIZE_STEPS = { 1, .85, 1.18 }
+local sizeIdx = 1
+local winPos = { x = 0, y = 0 }
+
+local function BaseScale()
+    local vp = Viewport()
+    if isMobile then
+        return Clamp(math.min(vp.X / 700, vp.Y / 480), .6, 1.0) * .95
+    end
+    return Clamp(math.min(vp.X / 1250, vp.Y / 800), .8, 1.35)
+end
+local function CurrentScale()
+    return BaseScale() * (isMobile and SIZE_STEPS[sizeIdx] or 1)
+end
+local function MenuGroupT() return 0 end
+local function MenuStrokeT() return .55 end
+local function PanelGroupT() return 1 - state.EditorOpacity end
+local function PanelStrokeT() return 1 - .8 * state.EditorOpacity end
+
+local function DefaultZone()
+    local vp = Viewport()
+    local s = Clamp(math.min(vp.X / 900, vp.Y / 560), .7, 1.25)
+    local size = Clamp(Round(85 * s), 64, 130)
+    local inset = GuiService:GetGuiInset()
+    return { x = Round(vp.X - size - 12), y = Round(inset.Y) + 10, w = size, h = size }
+end
+state.Zone = DefaultZone()
+
+local orbSize = 48
+local orbPos = { x = 0, y = 0 }
+local function DefaultOrbPos()
+    local vp = Viewport()
+    return { x = Round(vp.X - orbSize - 14), y = Round(vp.Y * .62) }
+end
+orbPos = DefaultOrbPos()
+
+local root = New("Frame", {
+    Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(0, 0), ZIndex = 10, Parent = gui,
+})
+local winScale = New("UIScale", { Scale = 1, Parent = root })
+
+local card = New("CanvasGroup", {
+    Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.bg0,
+    GroupTransparency = 1, ZIndex = 1, ClipsDescendants = true, Parent = root,
+})
+Corner(card, 14)
+local winStroke = Stroke(card, C.white, 1.5, 1)
+New("UIGradient", {
+    Color = ColorSequence.new(C.green, C.blue), Rotation = 35, Parent = winStroke,
+})
+
+local headerDrag = Btn(card, {
+    Size = UDim2.new(1, 0, 0, HEADER_H), BackgroundTransparency = 1, ZIndex = 2,
+})
+local logo = Icon(headerDrag, Icons.Logo, 24, 14, 14, C.green)
+logo.ZIndex = 3
+Txt(headerDrag, "autoclicker", 16, FONT_B, C.text, {
+    Position = UDim2.fromOffset(46, 7), Size = UDim2.new(1, -140, 0, 20), ZIndex = 3,
+})
+Txt(headerDrag, "by фуррифембой", 11, FONT_R, C.sub, {
+    Position = UDim2.fromOffset(46, 27), Size = UDim2.new(1, -140, 0, 14), ZIndex = 3,
+})
+New("Frame", {
+    Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromOffset(0, HEADER_H),
+    BackgroundColor3 = C.stroke, BackgroundTransparency = .4, BorderSizePixel = 0,
+    ZIndex = 2, Parent = card,
+})
+
+local function HeaderBtn(xOffset)
+    local b = Btn(card, {
+        Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(xOffset, 12),
+        BackgroundColor3 = C.bg0, ZIndex = 4,
+    })
+    Corner(b, 8)
+    Hover(b, C.bg0, C.cardHi)
+    return b
+end
+local dashBtn = HeaderBtn(W - 38)
+New("Frame", {
+    Size = UDim2.fromOffset(11, 2), AnchorPoint = Vector2.new(.5, .5),
+    Position = UDim2.fromScale(.5, .5), BackgroundColor3 = C.text, Parent = dashBtn,
+})
+local squareBtn = HeaderBtn(W - 72)
+squareBtn.Visible = isMobile
+Icon(squareBtn, Icons.Maximize, 12, 8, 8, C.text)
+
+local sidebar = New("Frame", {
+    Position = UDim2.fromOffset(PAD, HEADER_H + PAD),
+    Size = UDim2.fromOffset(SIDE_W, H - HEADER_H - PAD * 2),
+    BackgroundColor3 = C.bg1, ZIndex = 2, Parent = card,
+})
+Corner(sidebar, 10)
+
+local content = New("Frame", {
+    Position = UDim2.fromOffset(PAD + SIDE_W + PAD, HEADER_H + PAD),
+    Size = UDim2.fromOffset(W - (PAD + SIDE_W + PAD) - PAD, H - HEADER_H - PAD * 2),
+    BackgroundColor3 = C.bg2, ZIndex = 2, ClipsDescendants = true, Parent = card,
+})
+Corner(content, 10)
+New("UIPadding", {
+    PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12),
+    PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), Parent = content,
+})
+local pageMain = New("CanvasGroup", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = content,
+})
+local pageSettings = New("CanvasGroup", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+    GroupTransparency = 1, Visible = false, Parent = content,
+})
+
+local function MakeSwitch(parent, x, y)
+    local sw = New("Frame", {
+        Size = UDim2.fromOffset(40, 22), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = C.off, Parent = parent,
+    })
+    Corner(sw, 11)
+    local knob = New("Frame", {
+        Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(3, 3),
+        BackgroundColor3 = C.white, Parent = sw,
+    })
+    Corner(knob, 8)
+    return sw, knob
+end
+
+local function ToggleCard(parent, w, h, x, y, title, desc, value, showState, cb)
+    local b = Btn(parent, {
+        Size = UDim2.fromOffset(w, h), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = C.card,
+    })
+    Corner(b, 10)
+    Stroke(b, C.stroke, 1, .3)
+    Hover(b, C.card, C.cardHi)
+    local titleY = desc and 7 or 0
+    local titleH = desc and 18 or h
+    Txt(b, title, 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(12, titleY),
+        Size = UDim2.fromOffset(w - 80, titleH),
+        TextYAlignment = desc and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+    if desc then
+        Txt(b, desc, 10, FONT_R, C.sub, {
+            Position = UDim2.fromOffset(12, 27), Size = UDim2.fromOffset(w - 80, 14),
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+    end
+    local sw, knob = MakeSwitch(b, w - 40 - 12, (h - 22) / 2)
+    local stateLbl
+    if showState then
+        stateLbl = Txt(b, value and "On" or "Off", 11, FONT_B, value and C.green or C.sub, {
+            Position = UDim2.fromOffset(w - 40 - 12 - 38, 0),
+            Size = UDim2.fromOffset(32, h), TextXAlignment = Enum.TextXAlignment.Right,
+        })
+    end
+    local val = value
+    local function Render(anim)
+        local kx = val and 21 or 3
+        local col = val and C.green or C.off
+        if anim then
+            Tw(knob, .18, { Position = UDim2.fromOffset(kx, 3) }, Enum.EasingStyle.Back)
+            Tw(sw, .18, { BackgroundColor3 = col })
+        else
+            knob.Position = UDim2.fromOffset(kx, 3); sw.BackgroundColor3 = col
+        end
+        if stateLbl then
+            stateLbl.Text = val and "On" or "Off"
+            stateLbl.TextColor3 = val and C.green or C.sub
+        end
+    end
+    Render(false)
+    local api = {}
+    function api.Set(v, silent)
+        val = v; Render(true)
+        if not silent then cb(v) end
+    end
+    function api.Get() return val end
+    Bind(b.Activated, function() api.Set(not val) end)
+    return api
+end
+
+local function NumericPill(parent, x, y, w, h, value, minV, maxV, suffix, onCommit)
+    local pill = New("Frame", {
+        Size = UDim2.fromOffset(w, h), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = C.card, Parent = parent,
+    })
+    Corner(pill, h / 2)
+    Stroke(pill, C.stroke, 1, .3)
+    local cur = value
+    local minus = Btn(pill, {
+        Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(5, (h - 26) / 2),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(minus, 13)
+    Txt(minus, "-", 17, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    local plus = Btn(pill, {
+        Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(w - 31, (h - 26) / 2),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(plus, 13)
+    Txt(plus, "+", 15, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(minus, C.cardHi, C.strokeHi); Hover(plus, C.cardHi, C.strokeHi)
+    local box = New("TextBox", {
+        Size = UDim2.fromOffset(w - 104, 26), Position = UDim2.fromOffset(36, (h - 26) / 2),
+        BackgroundTransparency = 1, Text = tostring(value), TextSize = 14, Font = FONT_B,
+        TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Center,
+        ClearTextOnFocus = false, Parent = pill,
+    })
+    Txt(pill, suffix, 11, FONT_M, C.sub, {
+        Size = UDim2.fromOffset(26, 26), Position = UDim2.fromOffset(w - 62, (h - 26) / 2),
+        TextXAlignment = Enum.TextXAlignment.Left,
+    })
+    local function Commit(text)
+        local n = tonumber((tostring(text):gsub("%D", "")))
+        if not n then n = cur end
+        n = Clamp(math.floor(n), minV, maxV)
+        cur = n
+        box.Text = tostring(n)
+        onCommit(n)
+    end
+    Bind(box.FocusLost, function() Commit(box.Text) end)
+    Bind(minus.Activated, function() Commit(tostring(cur - 1)) end)
+    Bind(plus.Activated, function() Commit(tostring(cur + 1)) end)
+    return { Set = function(v) cur = Clamp(v, minV, maxV); box.Text = tostring(cur) end }
+end
+
+local function CompactInput(parent, x, y, w, h, label, value, minV, maxV, onCommit)
+    local pill = New("Frame", {
+        Size = UDim2.fromOffset(w, h), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = C.card, Parent = parent,
+    })
+    Corner(pill, 10)
+    Stroke(pill, C.stroke, 1, .3)
+    Txt(pill, label, 10, FONT_M, C.sub, {
+        Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(w - 50, h),
+    })
+    local box = New("TextBox", {
+        Size = UDim2.fromOffset(28, 24), Position = UDim2.fromOffset(w - 38, (h - 24) / 2),
+        BackgroundColor3 = C.cardHi, Text = tostring(value), TextSize = 12, Font = FONT_B,
+        TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Center,
+        ClearTextOnFocus = false, Parent = pill,
+    })
+    Corner(box, 7)
+    local cur = value
+    Bind(box.FocusLost, function()
+        local n = tonumber((box.Text:gsub("%D", "")))
+        if not n then n = cur end
+        cur = Clamp(math.floor(n), minV, maxV)
+        box.Text = tostring(cur)
+        onCommit(cur)
+    end)
+end
+
+local function Stepper(parent, y, w, value, minV, maxV, suffix, accent, onChange, connList)
+    local pill = New("Frame", {
+        Size = UDim2.fromOffset(w, 30), Position = UDim2.fromOffset(0, y),
+        BackgroundColor3 = C.card, Parent = parent,
+    })
+    Corner(pill, 15)
+    Stroke(pill, C.stroke, 1, .3)
+    local cur = value
+    local minus = Btn(pill, {
+        Size = UDim2.fromOffset(24, 24), Position = UDim2.fromOffset(4, 3),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(minus, 12)
+    Txt(minus, "-", 16, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    local plus = Btn(pill, {
+        Size = UDim2.fromOffset(24, 24), Position = UDim2.fromOffset(w - 28, 3),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(plus, 12)
+    Txt(plus, "+", 14, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    local box = New("TextBox", {
+        Size = UDim2.fromOffset(w - 92, 24), Position = UDim2.fromOffset(32, 3),
+        BackgroundTransparency = 1, Text = tostring(value), TextSize = 14, Font = FONT_B,
+        TextColor3 = accent, TextXAlignment = Enum.TextXAlignment.Center,
+        ClearTextOnFocus = false, Parent = pill,
+    })
+    if suffix then
+        Txt(pill, suffix, 10, FONT_M, C.sub, {
+            Size = UDim2.fromOffset(26, 24), Position = UDim2.fromOffset(w - 56, 3),
+            TextXAlignment = Enum.TextXAlignment.Left,
+        })
+    end
+    local api = {}
+    local function Commit(text, fire)
+        local n = tonumber((tostring(text):gsub("%D", "")))
+        if not n then n = cur end
+        n = Clamp(math.floor(n), minV, maxV)
+        cur = n
+        box.Text = tostring(n)
+        if fire then onChange(n) end
+    end
+    function api.Set(v, fire) Commit(tostring(v), fire) end
+    function api.SetColor(col) box.TextColor3 = col end
+    Bind(box.FocusLost, function() Commit(box.Text, true) end, connList)
+    Bind(minus.Activated, function() Commit(tostring(cur - 1), true) end, connList)
+    Bind(plus.Activated, function() Commit(tostring(cur + 1), true) end, connList)
+    return api
+end
+
+local activeSlider = nil
+local activeDrag = nil
+
+local function Slider(parent, y, label, minV, maxV, value, onChange, connList, accent)
+    accent = accent or C.blue
+    local row = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromOffset(0, y),
+        BackgroundTransparency = 1, ClipsDescendants = true, Parent = parent,
+    })
+    local lbl = Txt(row, label, 11, FONT_B, accent, { Size = UDim2.fromOffset(14, 24) })
+    local valLbl = Txt(row, tostring(value), 10, FONT_M, C.text, {
+        Size = UDim2.fromOffset(38, 24), Position = UDim2.new(1, -38, 0, 0),
+        TextXAlignment = Enum.TextXAlignment.Right,
+    })
+    local hit = Btn(row, {
+        Size = UDim2.new(1, -58, 0, 22), Position = UDim2.fromOffset(20, 1),
+        BackgroundTransparency = 1,
+    })
+    local track = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 4), Position = UDim2.new(0, 0, .5, -2),
+        BackgroundColor3 = C.strokeHi, Parent = hit,
+    })
+    Corner(track, 2)
+    local fill = New("Frame", {
+        Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = accent, Parent = track,
+    })
+    Corner(fill, 2)
+    local thumb = New("Frame", {
+        Size = UDim2.fromOffset(12, 12), AnchorPoint = Vector2.new(.5, .5),
+        Position = UDim2.new(0, 0, .5, 0), BackgroundColor3 = C.white, Parent = track,
+    })
+    Corner(thumb, 6)
+    local curMin, curMax, cur = minV, maxV, value
+    local api = {}
+    local function Render()
+        local a = (cur - curMin) / math.max(1, curMax - curMin)
+        fill.Size = UDim2.new(a, 0, 1, 0)
+        thumb.Position = UDim2.new(a, 0, .5, 0)
+        valLbl.Text = tostring(cur)
+    end
+    function api.Set(v, fire)
+        cur = Clamp(Round(v), curMin, curMax)
+        Render()
+        if fire then onChange(cur) end
+    end
+    function api.SetRange(mn, mx)
+        curMin, curMax = mn, mx
+        api.Set(cur, false)
+    end
+    function api.SetColor(col)
+        fill.BackgroundColor3 = col
+        lbl.TextColor3 = col
+    end
+    local function SetFromX(px)
+        local w = track.AbsoluteSize.X
+        if w <= 0 then return end
+        local a = Clamp((px - track.AbsolutePosition.X) / w, 0, 1)
+        api.Set(curMin + a * (curMax - curMin), true)
+    end
+    local entry = { setFromX = SetFromX }
+    Bind(hit.InputBegan, function(input)
+        if activeSlider or activeDrag then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            entry.dragInput = input
+            activeSlider = entry
+            SetFromX(input.Position.X)
+        end
+    end, connList)
+    Render()
+    return api
+end
+
+Bind(UIS.InputChanged, function(input)
+    local e = activeSlider
+    if not e or not e.dragInput then return end
+    local ok = (input == e.dragInput)
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement)
+    if ok then e.setFromX(input.Position.X) end
+end)
+Bind(UIS.InputEnded, function(input)
+    local e = activeSlider
+    if not e or not e.dragInput then return end
+    if input == e.dragInput
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeSlider = nil
+    end
+end)
+
+local function Drag(handle, obj, opts)
+    opts = opts or {}
+    local entry = { obj = obj, opts = opts }
+    Bind(handle.InputBegan, function(input)
+        if activeDrag or activeSlider then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            entry.dragInput = input
+            entry.startPos = input.Position
+            entry.startObjPos = obj.Position
+            entry.moved = 0
+            activeDrag = entry
+            if opts.onStart then opts.onStart() end
+        end
+    end, opts.conns)
+end
+
+Bind(UIS.InputChanged, function(input)
+    local e = activeDrag
+    if not e or not e.dragInput then return end
+    local ok = (input == e.dragInput)
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement)
+    if not ok then return end
+    local d = input.Position - e.startPos
+    e.moved = math.max(e.moved, math.abs(d.X) + math.abs(d.Y))
+    local w, h = e.opts.getSize()
+    local nx = e.startObjPos.X.Offset + d.X
+    local ny = e.startObjPos.Y.Offset + d.Y
+    if not e.opts.noClamp then
+        local vp = Viewport()
+        nx = Clamp(nx, 0, math.max(0, vp.X - w))
+        ny = Clamp(ny, 0, math.max(0, vp.Y - h))
+    end
+    e.obj.Position = UDim2.fromOffset(Round(nx), Round(ny))
+    if e.opts.onMove then e.opts.onMove(e.moved) end
+end)
+Bind(UIS.InputEnded, function(input)
+    local e = activeDrag
+    if not e or not e.dragInput then return end
+    if input == e.dragInput
+        or (e.dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1) then
+        activeDrag = nil
+        if e.opts.onEnd then e.opts.onEnd(e.moved) end
+    end
+end)
+
+local statusDot = New("Frame", {
+    Size = UDim2.fromOffset(8, 8), Position = UDim2.new(0, 2, 1, -18),
+    BackgroundColor3 = C.sub, Parent = pageMain,
+})
+Corner(statusDot, 4)
+local statusLbl = Txt(pageMain, "Idle", 11, FONT_M, C.sub, {
+    Position = UDim2.new(0, 16, 1, -22), Size = UDim2.new(1, -16, 0, 16),
+})
+local pulseTw = nil
+local function UpdateStatus()
+    if state.Enabled then
+        statusDot.BackgroundColor3 = C.green
+        statusLbl.Text = "Active · " .. state.DelayMS .. " ms"
+        statusLbl.TextColor3 = C.green
+        if not pulseTw then
+            pulseTw = TweenService:Create(statusDot,
+                TweenInfo.new(.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+                { BackgroundTransparency = .55 })
+            pulseTw:Play()
+        end
+    else
+        if pulseTw then pulseTw:Cancel(); pulseTw = nil end
+        statusDot.BackgroundTransparency = 0
+        statusDot.BackgroundColor3 = C.sub
+        statusLbl.Text = "Idle"
+        statusLbl.TextColor3 = C.sub
+    end
+end
+
+local autoclickToggle = ToggleCard(pageMain, 218, 44, 0, 0, "autoclick", nil, false, true, function(on)
+    state.Enabled = on
+    UpdateStatus()
+    SafeHook(Hooks.OnToggle, on)
+end)
+
+local unloadBtn = Btn(pageMain, {
+    Size = UDim2.fromOffset(126, 44), Position = UDim2.fromOffset(230, 0),
+    BackgroundColor3 = C.card,
+})
+Corner(unloadBtn, 10); Stroke(unloadBtn, C.stroke, 1, .3)
+local unloadIcon = Icon(unloadBtn, Icons.Unload, 16, 12, 14, C.text)
+local unloadLbl = Txt(unloadBtn, "Unload", 12, FONT_B, C.text, {
+    Position = UDim2.fromOffset(36, 0), Size = UDim2.fromOffset(82, 44),
+})
+Bind(unloadBtn.MouseEnter, function()
+    Tw(unloadBtn, .15, { BackgroundColor3 = C.redBg })
+    Tw(unloadLbl, .15, { TextColor3 = C.red })
+    Tw(unloadIcon, .15, { ImageColor3 = C.red })
+end)
+Bind(unloadBtn.MouseLeave, function()
+    Tw(unloadBtn, .15, { BackgroundColor3 = C.card })
+    Tw(unloadLbl, .15, { TextColor3 = C.text })
+    Tw(unloadIcon, .15, { ImageColor3 = C.text })
+end)
+
+Txt(pageMain, "CLICK DELAY (GLOBAL)", 10, FONT_B, C.sub, {
+    Position = UDim2.fromOffset(2, 58), Size = UDim2.new(1, 0, 0, 12),
+})
+NumericPill(pageMain, 0, 74, 180, 36, state.DelayMS, 1, 10000, "ms", function(n)
+    state.DelayMS = n
+    for _, z in ipairs(state.ClickZones) do z.ms = nil end
+    RefreshPlan()
+    if acOpen and G.__FurryAC_SyncMs then G.__FurryAC_SyncMs() end
+    UpdateStatus()
+    SafeHook(Hooks.OnDelayChanged, n)
+end)
+
+local acTitle, acRow, redactZonesBtn, redactZonesLbl, acCountLbl
+if isMobile then
+    acTitle = Txt(pageMain, "AUTOCLICK ZONES", 10, FONT_B, C.sub, {
+        Position = UDim2.fromOffset(2, 124), Size = UDim2.new(1, 0, 0, 12),
+    })
+    acRow = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 38), Position = UDim2.fromOffset(0, 140),
+        BackgroundTransparency = 1, Parent = pageMain,
+    })
+    redactZonesBtn = Btn(acRow, {
+        Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C.card,
+    })
+    Corner(redactZonesBtn, 10); Stroke(redactZonesBtn, C.stroke, 1, .3)
+    Hover(redactZonesBtn, C.card, C.cardHi)
+    Icon(redactZonesBtn, Icons.Zone, 14, 12, 12, C.blueHi)
+    redactZonesLbl = Txt(redactZonesBtn, "Redact autoclick zones", 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -100, 1, 0),
+    })
+    acCountLbl = Txt(redactZonesBtn, "0", 12, FONT_B, C.sub, {
+        Position = UDim2.new(1, -34, 0, 0), Size = UDim2.fromOffset(22, 38),
+        TextXAlignment = Enum.TextXAlignment.Right,
+    })
+end
+local function UpdateACCount()
+    if acCountLbl then acCountLbl.Text = tostring(#state.ClickZones) end
+end
+
+Txt(pageSettings, "Settings", 15, FONT_B, C.text, { Size = UDim2.new(1, 0, 0, 20) })
+
+local listening = false
+local listeningClick = false
+if not isMobile then
+    local keybindCard = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 48), Position = UDim2.fromOffset(0, 32),
+        BackgroundColor3 = C.card, Parent = pageSettings,
+    })
+    Corner(keybindCard, 10); Stroke(keybindCard, C.stroke, 1, .3)
+    Txt(keybindCard, "Menu keybind", 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -90, 0, 18),
+    })
+    Txt(keybindCard, "Toggles the menu · click to rebind", 10, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(12, 27), Size = UDim2.new(1, -90, 0, 14),
+    })
+    local keyCap = Btn(keybindCard, {
+        Size = UDim2.fromOffset(48, 26), Position = UDim2.new(1, -60, 0, 11),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(keyCap, 7)
+    local capStroke = Stroke(keyCap, C.strokeHi, 1.5)
+    local capLbl = Txt(keyCap, state.Keybind.Name, 12, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    local function StopListen()
+        listening = false
+        capLbl.Text = state.Keybind.Name
+        capStroke.Color = C.strokeHi
+    end
+    Bind(keyCap.Activated, function()
+        if listening then StopListen() return end
+        if listeningClick and G.__FurryAC_StopListenClick then G.__FurryAC_StopListenClick() end
+        listening = true
+        capLbl.Text = "..."
+        capStroke.Color = C.amber
+    end)
+    G.__FurryAC_SetKey = function(kc)
+        state.Keybind = kc
+        StopListen()
+    end
+    G.__FurryAC_StopListen = StopListen
+
+    local clickKeyCard = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 48), Position = UDim2.fromOffset(0, 88),
+        BackgroundColor3 = C.card, Parent = pageSettings,
+    })
+    Corner(clickKeyCard, 10); Stroke(clickKeyCard, C.stroke, 1, .3)
+    Txt(clickKeyCard, "Autoclick keybind", 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -90, 0, 18),
+    })
+    Txt(clickKeyCard, "Toggles the autoclicker · click to rebind", 10, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(12, 27), Size = UDim2.new(1, -90, 0, 14),
+    })
+    local clickCap = Btn(clickKeyCard, {
+        Size = UDim2.fromOffset(48, 26), Position = UDim2.new(1, -60, 0, 11),
+        BackgroundColor3 = C.cardHi,
+    })
+    Corner(clickCap, 7)
+    local clickCapStroke = Stroke(clickCap, C.strokeHi, 1.5)
+    local clickCapLbl = Txt(clickCap, state.ClickKeybind.Name, 12, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    local function StopListenClick()
+        listeningClick = false
+        clickCapLbl.Text = state.ClickKeybind.Name
+        clickCapStroke.Color = C.strokeHi
+    end
+    Bind(clickCap.Activated, function()
+        if listeningClick then StopListenClick() return end
+        if listening then StopListen() end
+        listeningClick = true
+        clickCapLbl.Text = "..."
+        clickCapStroke.Color = C.amber
+    end)
+    G.__FurryAC_SetClickKey = function(kc)
+        state.ClickKeybind = kc
+        StopListenClick()
+    end
+    G.__FurryAC_StopListenClick = StopListenClick
+end
+
+local zoneTitle, zoneRow, redactBtn
+if isMobile then
+    ToggleCard(pageSettings, 356, 48, 0, 32, "Disable zone (Use orb)",
+        "Show a floating orb when hidden", true, false, function(on)
+            state.UseOrb = on
+            RefreshMode()
+        end)
+    local blockWrap = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 48), Position = UDim2.fromOffset(0, 88),
+        BackgroundTransparency = 1, Parent = pageSettings,
+    })
+    ToggleCard(blockWrap, 356, 48, 0, 0, "Block pass through",
+        "Zone swallows touches under it", false, false, function(on)
+            state.BlockPass = on
+            UpdateBlocker()
+        end)
+    blockWrap.Visible = false
+    G.__FurryAC_BlockWrap = blockWrap
+
+    zoneTitle = Txt(pageSettings, "TRIGGER ZONE", 10, FONT_B, C.sub, {
+        Position = UDim2.fromOffset(2, 146), Size = UDim2.new(1, 0, 0, 12),
+    })
+    zoneRow = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 38), Position = UDim2.fromOffset(0, 162),
+        BackgroundTransparency = 1, Parent = pageSettings,
+    })
+    redactBtn = Btn(zoneRow, {
+        Size = UDim2.fromOffset(204, 38), BackgroundColor3 = C.card,
+    })
+    Corner(redactBtn, 10); Stroke(redactBtn, C.stroke, 1, .3)
+    Hover(redactBtn, C.card, C.cardHi)
+    Icon(redactBtn, Icons.Zone, 14, 12, 12, C.green)
+    Txt(redactBtn, "Redact trigger zone", 12, FONT_B, C.text, {
+        Position = UDim2.fromOffset(34, 0), Size = UDim2.fromOffset(162, 38),
+    })
+    CompactInput(zoneRow, 216, 0, 140, 38, "Taps to toggle", state.TapsToToggle, 1, 5, function(n)
+        state.TapsToToggle = n
+    end)
+end
+
+local tabs = {}
+local function SelectTab(name)
+    for tName, t in pairs(tabs) do
+        local sel = (tName == name)
+        Tw(t.btn, .15, { BackgroundColor3 = sel and C.card or C.bg1 })
+        Tw(t.lbl, .15, { TextColor3 = sel and C.text or C.sub })
+        Tw(t.bar, .15, { BackgroundTransparency = sel and 0 or 1 })
+        Tw(t.icon, .15, { ImageColor3 = sel and C.green or C.sub })
+    end
+    local showMain = (name == "Main")
+    pageMain.Visible = showMain
+    pageSettings.Visible = not showMain
+    local incoming = showMain and pageMain or pageSettings
+    incoming.GroupTransparency = 1
+    Tw(incoming, .22, { GroupTransparency = 0 })
+end
+local function MakeTab(y, name, iconId)
+    local b = Btn(sidebar, {
+        Size = UDim2.new(1, -16, 0, 34), Position = UDim2.fromOffset(8, y),
+        BackgroundColor3 = C.bg1,
+    })
+    Corner(b, 8)
+    local bar = New("Frame", {
+        Size = UDim2.fromOffset(3, 16), Position = UDim2.fromOffset(0, 9),
+        BackgroundColor3 = C.green, BackgroundTransparency = 1, Parent = b,
+    })
+    Corner(bar, 2)
+    local icon = Icon(b, iconId, 14, 12, 10, C.sub)
+    local lbl = Txt(b, name, 12, FONT_B, C.sub, {
+        Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -42, 1, 0),
+    })
+    Bind(b.Activated, function() SelectTab(name) end)
+    tabs[name] = { btn = b, lbl = lbl, bar = bar, icon = icon }
+end
+MakeTab(8, "Main", Icons.Main)
+MakeTab(46, "Settings", Icons.Settings)
+
+local blocker = nil
+local function UpdateBlocker()
+    if blocker then
+        blocker:Destroy()
+        blocker = nil
+    end
+    local need = isMobile and (not state.UseOrb) and state.BlockPass
+        and (not G.__FurryAC_EditorOpen) and (not acOpen) and (not collapsed)
+    if need then
+        local z = state.Zone
+        blocker = Btn(gui, {
+            BackgroundTransparency = 1, Active = true, ZIndex = 5,
+            Position = UDim2.fromOffset(z.x, z.y), Size = UDim2.fromOffset(z.w, z.h),
+        })
+    end
+end
+
+local highlight = nil
+local function KillHighlight()
+    if highlight then highlight:Destroy(); highlight = nil end
+end
+local function SpinHighlight()
+    KillHighlight()
+    local z = state.Zone
+    local f = New("Frame", {
+        Position = UDim2.fromOffset(z.x - 7, z.y - 7),
+        Size = UDim2.fromOffset(z.w + 14, z.h + 14),
+        BackgroundTransparency = 1, ZIndex = 25, Parent = gui,
+    })
+    Corner(f, 14)
+    local st = Stroke(f, C.green, 2)
+    local grad = New("UIGradient", {
+        Color = ColorSequence.new(C.green, C.blue),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(.55, 1),
+            NumberSequenceKeypoint.new(1, 0),
+        }),
+        Parent = st,
+    })
+    highlight = f
+    Tw(grad, 1, { Rotation = 200 }, Enum.EasingStyle.Linear)
+    task.delay(1, function()
+        if alive and highlight == f then
+            Tw(st, .25, { Transparency = 1 })
+            task.delay(.27, function()
+                if highlight == f then f:Destroy(); highlight = nil end
+            end)
+        end
+    end)
+end
+
+local orb = New("CanvasGroup", {
+    Size = UDim2.fromOffset(orbSize, orbSize), BackgroundColor3 = C.bg1,
+    GroupTransparency = 1, Visible = false, ZIndex = 30, Parent = gui,
+})
+Corner(orb, orbSize / 2)
+local orbStroke = Stroke(orb, C.green, 2, 1)
+New("UIGradient", { Color = ColorSequence.new(C.green, C.blue), Rotation = 60, Parent = orbStroke })
+local orbIcon = Icon(orb, Icons.Logo, 22, 0, 0, C.green)
+orbIcon.AnchorPoint = Vector2.new(.5, .5)
+orbIcon.Position = UDim2.fromScale(.5, .5)
+local orbHandle = Btn(orb, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+local orbPulse = TweenService:Create(orbStroke,
+    TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+    { Transparency = .6 })
+local orbVisible = false
+local menuVisible = true
+local SetMenu
+
+local function ShowOrb()
+    orbVisible = true
+    orb.Position = UDim2.fromOffset(orbPos.x, orbPos.y)
+    orb.Visible = true
+    Tw(orb, .25, { GroupTransparency = 0 })
+    Tw(orbStroke, .25, { Transparency = .15 })
+    orbPulse:Play()
+end
+local function HideOrb()
+    orbVisible = false
+    orbPulse:Cancel()
+    Tw(orb, .18, { GroupTransparency = 1 })
+    Tw(orbStroke, .18, { Transparency = 1 })
+    task.delay(.2, function()
+        if alive and not orbVisible then orb.Visible = false end
+    end)
+end
+Drag(orbHandle, orb, {
+    noClamp = true,
+    getSize = function() return orbSize, orbSize end,
+    onMove = function()
+        orbPos.x = orb.Position.X.Offset
+        orbPos.y = orb.Position.Y.Offset
+    end,
+    onEnd = function(moved)
+        if moved < 10 and orbVisible and SetMenu then SetMenu(true) end
+    end,
+})
+
+local strip = New("CanvasGroup", {
+    Size = UDim2.fromOffset(150, 44), BackgroundTransparency = 1,
+    GroupTransparency = 1, Visible = false, ZIndex = 35, Parent = gui,
+})
+local stripBar = New("Frame", {
+    Size = UDim2.fromOffset(120, 6), AnchorPoint = Vector2.new(.5, .5),
+    Position = UDim2.fromScale(.5, .5), BackgroundColor3 = C.white, Parent = strip,
+})
+Corner(stripBar, 3)
+local stripHit = Btn(strip, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+local function PlaceStrip()
+    local vp = Viewport()
+    strip.Position = UDim2.fromOffset(Round(vp.X / 2 - 75), Round(vp.Y - 96 - 22))
+end
+local Collapse, Expand
+
+SetMenu = function(visible)
+    if G.__FurryAC_EditorOpen or acOpen or collapsed then return end
+    if menuVisible == visible then return end
+    menuVisible = visible
+    if visible then
+        root.Visible = true
+        Tw(card, .28, { GroupTransparency = MenuGroupT() })
+        Tw(winStroke, .28, { Transparency = MenuStrokeT() })
+        Tw(winScale, .32, { Scale = CurrentScale() }, Enum.EasingStyle.Back)
+        HideOrb()
+        KillHighlight()
+    else
+        Tw(card, .2, { GroupTransparency = 1 })
+        Tw(winStroke, .2, { Transparency = 1 })
+        Tw(winScale, .2, { Scale = CurrentScale() * .92 })
+        task.delay(.22, function()
+            if alive and not menuVisible then root.Visible = false end
+        end)
+        if isMobile then
+            if state.UseOrb then
+                ShowOrb()
+            elseif zoneHintPending then
+                zoneHintPending = false
+                SpinHighlight()
+            end
+        end
+    end
+end
+
+Collapse = function()
+    if not isMobile or collapsed then return end
+    collapsed = true
+    activeDrag = nil
+    Tw(card, .24, { GroupTransparency = 1 })
+    Tw(winStroke, .24, { Transparency = 1 })
+    Tw(winScale, .24, { Scale = CurrentScale() * .82 })
+    task.delay(.26, function()
+        if alive and collapsed then root.Visible = false end
+    end)
+    PlaceStrip()
+    strip.Visible = true
+    Tw(strip, .28, { GroupTransparency = 0 })
+    UpdateBlocker()
+end
+Expand = function()
+    if not collapsed then return end
+    collapsed = false
+    Tw(strip, .18, { GroupTransparency = 1 })
+    task.delay(.2, function()
+        if alive and not collapsed then strip.Visible = false end
+    end)
+    root.Visible = true
+    root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+    Tw(card, .26, { GroupTransparency = MenuGroupT() })
+    Tw(winStroke, .26, { Transparency = MenuStrokeT() })
+    Tw(winScale, .3, { Scale = CurrentScale() }, Enum.EasingStyle.Back)
+    UpdateBlocker()
+end
+
+do
+    local sStart, sMoved = nil, 0
+    Bind(stripHit.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            sStart = input.Position
+            sMoved = 0
+        end
+    end)
+    Bind(UIS.InputChanged, function(input)
+        if not sStart then return end
+        if input.UserInputType ~= Enum.UserInputType.Touch
+            and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local d = input.Position - sStart
+        sMoved = math.max(sMoved, math.abs(d.X) + math.abs(d.Y))
+        if d.Y < -26 then
+            sStart = nil
+            Expand()
+        end
+    end)
+    Bind(UIS.InputEnded, function(input)
+        if not sStart then return end
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local m = sMoved
+            sStart = nil
+            if m < 10 then Expand() end
+        end
+    end)
+end
+
+Bind(dashBtn.Activated, function() SetMenu(false) end)
+Bind(squareBtn.Activated, function()
+    if not isMobile then return end
+    sizeIdx = sizeIdx % #SIZE_STEPS + 1
+    ApplyScale(true)
+end)
+
+function ApplyScale(anim)
+    local vp = Viewport()
+    local old = winScale.Scale
+    local new = CurrentScale()
+    local cx = winPos.x + W * old / 2
+    local cy = winPos.y + H * old / 2
+    winPos.x = Clamp(cx - W * new / 2, 0, math.max(0, vp.X - W * new))
+    winPos.y = Clamp(cy - H * new / 2, 0, math.max(0, vp.Y - H * new))
+    root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+    if anim and menuVisible and not collapsed then
+        Tw(winScale, .25, { Scale = new }, Enum.EasingStyle.Back)
+    else
+        winScale.Scale = (menuVisible and not collapsed) and new or new * .92
+    end
+end
+
+if isMobile then
+    local g = nil
+    Bind(headerDrag.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            g = {
+                input = input, start = input.Position,
+                startPos = Vector2.new(winPos.x, winPos.y),
+                mode = nil, progress = 0,
+            }
+        end
+    end)
+    Bind(UIS.InputChanged, function(input)
+        if not g or collapsed then return end
+        local ok = (input == g.input)
+            or (g.input.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not ok then return end
+        local d = input.Position - g.start
+        if not g.mode then
+            if math.abs(d.X) > 12 or math.abs(d.Y) > 12 then
+                g.mode = (d.Y > 0 and math.abs(d.Y) > math.abs(d.X)) and "collapse" or "move"
+            else
+                return
+            end
+        end
+        if g.mode == "move" then
+            local s = CurrentScale()
+            local vp = Viewport()
+            winPos.x = Clamp(g.startPos.X + d.X, 0, math.max(0, vp.X - W * s))
+            winPos.y = Clamp(g.startPos.Y + d.Y, 0, math.max(0, vp.Y - H * s))
+            root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+        else
+            g.progress = Clamp(d.Y / 170, 0, 1)
+            card.GroupTransparency = g.progress
+            winStroke.Transparency = MenuStrokeT() + (1 - MenuStrokeT()) * g.progress
+            winScale.Scale = CurrentScale() * (1 - .14 * g.progress)
+            root.Position = UDim2.fromOffset(Round(g.startPos.X), Round(g.startPos.Y + d.Y * .25))
+        end
+    end)
+    Bind(UIS.InputEnded, function(input)
+        if not g then return end
+        local ok = (input == g.input)
+            or (g.input.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1)
+        if not ok then return end
+        local mode, prog = g.mode, g.progress
+        g = nil
+        if mode == "collapse" and prog > .45 then
+            Collapse()
+        elseif menuVisible and not collapsed then
+            root.Position = UDim2.fromOffset(Round(winPos.x), Round(winPos.y))
+            Tw(card, .2, { GroupTransparency = MenuGroupT() })
+            Tw(winStroke, .2, { Transparency = MenuStrokeT() })
+            Tw(winScale, .2, { Scale = CurrentScale() })
+        end
+    end)
+else
+    Drag(headerDrag, root, {
+        getSize = function()
+            local s = CurrentScale()
+            return W * s, H * s
+        end,
+        onMove = function()
+            winPos.x = root.Position.X.Offset
+            winPos.y = root.Position.Y.Offset
+        end,
+    })
+end
+
+local editorConns = {}
+local editorOverlay = nil
+local draft = nil
+local handle, handleRing, sizeLbl, sliderX, sliderY, sliderW, sliderH, panel, panelStroke
+local panelRevealed = false
+local panelW = 360
+
+local function DisconnectEditor()
+    for _, c in ipairs(editorConns) do pcall(function() c:Disconnect() end) end
+    editorConns = {}
+end
+local function SyncHandle()
+    handle.Position = UDim2.fromOffset(draft.x, draft.y)
+    handle.Size = UDim2.fromOffset(draft.w, draft.h)
+    handleRing.Position = UDim2.fromOffset(draft.x - 5, draft.y - 5)
+    handleRing.Size = UDim2.fromOffset(draft.w + 10, draft.h + 10)
+    sizeLbl.Text = draft.w .. " × " .. draft.h
+end
+local function RevealPanel()
+    if panelRevealed then return end
+    panelRevealed = true
+    panel.Visible = true
+    Tw(panel, .28, { GroupTransparency = 0 })
+    Tw(panelStroke, .28, { Transparency = .2 })
+    local vp = Viewport()
+    Tw(panel, .3, {
+        Position = UDim2.fromOffset(Round((vp.X - panelW) / 2), Round(vp.Y - 196 - 14)),
+    }, Enum.EasingStyle.Back)
+end
+local function RefreshEditorRanges()
+    if not sliderX then return end
+    local vp = Viewport()
+    draft.w = Clamp(draft.w, 48, math.min(320, vp.X))
+    draft.h = Clamp(draft.h, 48, math.min(320, vp.Y))
+    draft.x = Clamp(draft.x, 0, vp.X - draft.w)
+    draft.y = Clamp(draft.y, 0, vp.Y - draft.h)
+    sliderW.SetRange(48, math.min(320, vp.X)); sliderW.Set(draft.w, false)
+    sliderH.SetRange(48, math.min(320, vp.Y)); sliderH.Set(draft.h, false)
+    sliderX.SetRange(0, vp.X - draft.w); sliderX.Set(draft.x, false)
+    sliderY.SetRange(0, vp.Y - draft.h); sliderY.Set(draft.y, false)
+    SyncHandle()
+end
+local function CloseEditor()
+    if not G.__FurryAC_EditorOpen then return end
+    G.__FurryAC_EditorOpen = false
+    activeSlider = nil
+    activeDrag = nil
+    DisconnectEditor()
+    local ov = editorOverlay
+    editorOverlay = nil
+    sliderX, sliderY, sliderW, sliderH = nil, nil, nil, nil
+    FadeOverlay(ov)
+    UpdateBlocker()
+end
+G.__FurryAC_CloseEditor = CloseEditor
+
+local function OpenEditor()
+    if G.__FurryAC_EditorOpen or acOpen then return end
+    G.__FurryAC_EditorOpen = true
+    UpdateBlocker()
+    draft = { x = state.Zone.x, y = state.Zone.y, w = state.Zone.w, h = state.Zone.h }
+    panelRevealed = false
+    local vp = Viewport()
+    local inset = GuiService:GetGuiInset()
+
+    editorOverlay = Scrim(gui, 50)
+    Tw(editorOverlay, .25, { BackgroundTransparency = .55 })
+
+    Txt(editorOverlay, "Edit trigger zone", 13, FONT_B, C.text, {
+        Position = UDim2.fromOffset(0, Round(inset.Y) + 8), Size = UDim2.new(1, 0, 0, 18),
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52,
+    })
+    Txt(editorOverlay, "Tap or drag the zone — controls will appear", 10, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(0, Round(inset.Y) + 28), Size = UDim2.new(1, 0, 0, 14),
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52,
+    })
+    local cancel = Btn(editorOverlay, {
+        Size = UDim2.fromOffset(78, 28), Position = UDim2.new(1, -90, 0, Round(inset.Y) + 8),
+        BackgroundColor3 = C.card, ZIndex = 53,
+    })
+    Corner(cancel, 8); Stroke(cancel, C.stroke, 1, .2)
+    Icon(cancel, Icons.Close, 10, 12, 9, C.sub)
+    Txt(cancel, "Cancel", 11, FONT_B, C.text, {
+        Position = UDim2.fromOffset(28, 0), Size = UDim2.fromOffset(44, 28),
+    })
+    Bind(cancel.Activated, function() CloseEditor() end, editorConns)
+
+    for _, z in ipairs(state.ClickZones) do
+        local col = ZoneColor(z)
+        local gf = New("Frame", {
+            Position = UDim2.fromOffset(z.x, z.y), Size = UDim2.fromOffset(z.w, z.h),
+            BackgroundColor3 = col, BackgroundTransparency = .88,
+            ZIndex = 51, Parent = editorOverlay,
+        })
+        Corner(gf, 10)
+        Stroke(gf, col, 2, .15)
+        Txt(gf, tostring(z.seq or 1), 12, FONT_B, col, {
+            Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+        })
+    end
+
+    handleRing = New("Frame", {
+        BackgroundTransparency = 1, ZIndex = 52, Parent = editorOverlay,
+    })
+    Corner(handleRing, 15)
+    Stroke(handleRing, C.white, 2, .2)
+
+    handle = Btn(editorOverlay, {
+        BackgroundColor3 = C.green, BackgroundTransparency = .82, ZIndex = 52,
+    })
+    Corner(handle, 10)
+    Stroke(handle, C.green, 2)
+    Txt(handle, "TRIGGER", 10, FONT_B, C.white, {
+        Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, .5, -14),
+        TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    sizeLbl = Txt(handle, "", 9, FONT_M, C.white, {
+        Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, .5, 1),
+        TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    SyncHandle()
+
+    panelW = math.min(vp.X - 24, 360)
+    panel = New("CanvasGroup", {
+        Size = UDim2.fromOffset(panelW, 196),
+        Position = UDim2.fromOffset(Round((vp.X - panelW) / 2), Round(vp.Y - 196 + 40)),
+        BackgroundColor3 = C.bg1, GroupTransparency = 1, Visible = false,
+        ZIndex = 53, ClipsDescendants = true, Parent = editorOverlay,
+    })
+    Corner(panel, 12)
+    panelStroke = Stroke(panel, C.stroke, 1, 1)
+    New("UIPadding", {
+        PaddingTop = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12), Parent = panel,
+    })
+    Txt(panel, "Trigger zone", 12, FONT_B, C.text, { Size = UDim2.new(1, 0, 0, 18) })
+
+    sliderX = Slider(panel, 26, "X", 0, vp.X - draft.w, draft.x, function(v)
+        draft.x = v; SyncHandle()
+    end, editorConns, C.green)
+    sliderY = Slider(panel, 54, "Y", 0, vp.Y - draft.h, draft.y, function(v)
+        draft.y = v; SyncHandle()
+    end, editorConns, C.green)
+    sliderW = Slider(panel, 82, "W", 48, math.min(320, vp.X), draft.w, function(v)
+        draft.w = v
+        draft.x = Clamp(draft.x, 0, Viewport().X - v)
+        sliderX.SetRange(0, Viewport().X - v); sliderX.Set(draft.x, false)
+        SyncHandle()
+    end, editorConns, C.green)
+    sliderH = Slider(panel, 110, "H", 48, math.min(320, vp.Y), draft.h, function(v)
+        draft.h = v
+        draft.y = Clamp(draft.y, 0, Viewport().Y - v)
+        sliderY.SetRange(0, Viewport().Y - v); sliderY.Set(draft.y, false)
+        SyncHandle()
+    end, editorConns, C.green)
+
+    local innerW = panelW - 24
+    local bw = (innerW - 8) / 2
+    local save = Btn(panel, {
+        Size = UDim2.fromOffset(bw, 32), Position = UDim2.fromOffset(0, 146),
+        BackgroundColor3 = C.green,
+    })
+    Corner(save, 9)
+    Txt(save, "Save", 12, FONT_B, C.bg0, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(save, C.green, C.greenDk)
+    Bind(save.Activated, function()
+        state.Zone = { x = draft.x, y = draft.y, w = draft.w, h = draft.h }
+        CloseEditor()
+    end, editorConns)
+    local reset = Btn(panel, {
+        Size = UDim2.fromOffset(bw, 32), Position = UDim2.fromOffset(bw + 8, 146),
+        BackgroundColor3 = C.card,
+    })
+    Corner(reset, 9); Stroke(reset, C.stroke, 1, .2)
+    Txt(reset, "Reset", 12, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(reset, C.card, C.cardHi)
+    Bind(reset.Activated, function()
+        draft = DefaultZone()
+        RefreshEditorRanges()
+        RevealPanel()
+    end, editorConns)
+
+    Drag(handle, handle, {
+        conns = editorConns,
+        getSize = function() return draft.w, draft.h end,
+        onMove = function(moved)
+            draft.x = handle.Position.X.Offset
+            draft.y = handle.Position.Y.Offset
+            sliderX.Set(draft.x, false)
+            sliderY.Set(draft.y, false)
+            SyncHandle()
+            if moved > 4 then RevealPanel() end
+        end,
+        onEnd = function(moved)
+            if moved < 6 then RevealPanel() end
+        end,
+    })
+end
+if redactBtn then
+    Bind(redactBtn.Activated, function() OpenEditor() end)
+end
+
+local acConns = {}
+local acOverlay = nil
+local draftAC = {}
+local selectedCid = nil
+local acHandles = {}
+local acPanel, acPanelStroke, acPage1, acPage2, acTitleLbl, acSaveBtn
+local acSliderX, acSliderY, acSliderW, acSliderH, acOpacitySlider
+local acSeqStepper, acMsStepper
+local acDot1, acDot2
+local acPanelRevealed = false
+local acPanelW = 360
+local acPage = 1
+local acAccent = C.blue
+local acPageToken = 0
+
+local function DisconnectAC()
+    for _, c in ipairs(acConns) do pcall(function() c:Disconnect() end) end
+    acConns = {}
+end
+local function SelectedZone()
+    for _, z in ipairs(draftAC) do
+        if z.cid == selectedCid then return z end
+    end
+    return nil
+end
+local function SelectedIndex()
+    for i, z in ipairs(draftAC) do
+        if z.cid == selectedCid then return i end
+    end
+    return 0
+end
+local function ApplyPanelOpacity()
+    if acPanel and acPanelRevealed then
+        acPanel.GroupTransparency = PanelGroupT()
+        acPanelStroke.Transparency = PanelStrokeT()
+    end
+end
+local function ACSetPage(p, dir, instant)
+    dir = dir or (p == 2 and 1 or -1)
+    acPage = p
+    acPageToken = acPageToken + 1
+    local tok = acPageToken
+    local inc = p == 1 and acPage1 or acPage2
+    local out = p == 1 and acPage2 or acPage1
+    if instant then
+        inc.Visible = true
+        inc.GroupTransparency = 0
+        inc.Position = UDim2.fromOffset(0, 0)
+        out.Visible = false
+        out.GroupTransparency = 1
+        out.Position = UDim2.fromOffset(0, 0)
+    else
+        inc.Visible = true
+        inc.GroupTransparency = 1
+        inc.Position = UDim2.fromOffset(dir * 46, 0)
+        Tw(inc, .22, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) })
+        Tw(out, .18, { GroupTransparency = 1, Position = UDim2.fromOffset(-dir * 46, 0) })
+        task.delay(.2, function()
+            if acPageToken == tok then
+                out.Visible = false
+                out.Position = UDim2.fromOffset(0, 0)
+            end
+        end)
+    end
+    if acDot1 then Tw(acDot1, .18, { BackgroundColor3 = (p == 1) and acAccent or C.strokeHi }) end
+    if acDot2 then Tw(acDot2, .18, { BackgroundColor3 = (p == 2) and acAccent or C.strokeHi }) end
+end
+local function ACSyncMs()
+    local z = SelectedZone()
+    if z and acMsStepper then acMsStepper.Set(z.ms or state.DelayMS, false) end
+end
+G.__FurryAC_SyncMs = ACSyncMs
+local function ACSyncSliders()
+    local z = SelectedZone()
+    if not z then return end
+    local vp = Viewport()
+    acAccent = ZoneColor(z)
+    acSliderW.SetRange(48, math.min(320, vp.X)); acSliderW.Set(z.w, false)
+    acSliderH.SetRange(48, math.min(320, vp.Y)); acSliderH.Set(z.h, false)
+    acSliderX.SetRange(0, vp.X - z.w); acSliderX.Set(z.x, false)
+    acSliderY.SetRange(0, vp.Y - z.h); acSliderY.Set(z.y, false)
+    acSliderX.SetColor(acAccent); acSliderY.SetColor(acAccent)
+    acSliderW.SetColor(acAccent); acSliderH.SetColor(acAccent)
+    if acOpacitySlider then acOpacitySlider.SetColor(acAccent) end
+    if acSeqStepper then
+        acSeqStepper.Set(z.seq or 1, false)
+        acSeqStepper.SetColor(acAccent)
+    end
+    if acMsStepper then
+        acMsStepper.Set(z.ms or state.DelayMS, false)
+        acMsStepper.SetColor(acAccent)
+    end
+    if acSaveBtn then Tw(acSaveBtn, .18, { BackgroundColor3 = acAccent }) end
+    if acDot1 then acDot1.BackgroundColor3 = (acPage == 1) and acAccent or C.strokeHi end
+    if acDot2 then acDot2.BackgroundColor3 = (acPage == 2) and acAccent or C.strokeHi end
+end
+local function ACRevealPanel()
+    if acPanelRevealed then return end
+    acPanelRevealed = true
+    acPanel.Visible = true
+    Tw(acPanel, .28, { GroupTransparency = PanelGroupT() })
+    Tw(acPanelStroke, .28, { Transparency = PanelStrokeT() })
+    local vp = Viewport()
+    Tw(acPanel, .3, {
+        Position = UDim2.fromOffset(Round((vp.X - acPanelW) / 2), Round(vp.Y - 232 - 14)),
+    }, Enum.EasingStyle.Back)
+end
+local function ACRenderHandles()
+    for _, h in ipairs(acHandles) do h.frame:Destroy() end
+    acHandles = {}
+    for _, z in ipairs(draftAC) do
+        local col = ZoneColor(z)
+        local sel = (z.cid == selectedCid)
+        local f = Btn(acOverlay, {
+            Position = UDim2.fromOffset(z.x, z.y), Size = UDim2.fromOffset(z.w, z.h),
+            BackgroundColor3 = col, BackgroundTransparency = sel and .78 or .88, ZIndex = 52,
+        })
+        Corner(f, 10)
+        Stroke(f, sel and C.white or col, sel and 2.5 or 2)
+        Txt(f, tostring(z.seq or 1), 14, FONT_B, C.white, {
+            Size = UDim2.new(1, 0, 0, 16), Position = UDim2.new(0, 0, .5, -16),
+            TextXAlignment = Enum.TextXAlignment.Center,
+        })
+        Txt(f, z.w .. " × " .. z.h .. " · " .. (z.ms or state.DelayMS) .. "ms", 8, FONT_M, col, {
+            Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, .5, 2),
+            TextXAlignment = Enum.TextXAlignment.Center,
+        })
+        local cid = z.cid
+        Drag(f, f, {
+            conns = acConns,
+            getSize = function() return z.w, z.h end,
+            onMove = function(moved)
+                z.x = f.Position.X.Offset
+                z.y = f.Position.Y.Offset
+                if cid == selectedCid then
+                    acSliderX.Set(z.x, false)
+                    acSliderY.Set(z.y, false)
+                end
+                if moved > 4 then ACRevealPanel() end
+            end,
+            onEnd = function(moved)
+                if moved < 6 then
+                    selectedCid = cid
+                    ACRenderHandles()
+                    ACRevealPanel()
+                    ACSyncSliders()
+                end
+            end,
+        })
+        acHandles[#acHandles + 1] = { frame = f, zone = z }
+    end
+end
+local function ACAddZone()
+    if #draftAC >= 10 then return false end
+    local vp = Viewport()
+    local maxSeq = 0
+    for _, z in ipairs(draftAC) do maxSeq = math.max(maxSeq, z.seq or 1) end
+    local z = {
+        x = Round(vp.X / 2 - 32 + math.random(-40, 40)),
+        y = Round(vp.Y / 2 - 32 + math.random(-30, 30)),
+        w = 64, h = 64, ms = nil, seq = maxSeq + 1, cid = nextCid, hue = NewHue(),
+    }
+    nextCid = nextCid + 1
+    draftAC[#draftAC + 1] = z
+    selectedCid = z.cid
+    ACRenderHandles()
+    ACRevealPanel()
+    ACSyncSliders()
+    return true
+end
+local function ACRemoveLast()
+    if #draftAC == 0 then return end
+    local idx, best = nil, -1
+    for i, z in ipairs(draftAC) do
+        if (z.cid or 0) > best then best, idx = z.cid, i end
+    end
+    if not idx then return end
+    local removedCid = draftAC[idx].cid
+    table.remove(draftAC, idx)
+    if selectedCid == removedCid then
+        selectedCid = draftAC[#draftAC] and draftAC[#draftAC].cid or nil
+    end
+    ACRenderHandles()
+    if #draftAC == 0 then
+        acPanel.Visible = false
+        acPanelRevealed = false
+    else
+        ACSyncSliders()
+    end
+end
+local function CloseACEditor()
+    if not acOpen then return end
+    acOpen = false
+    activeSlider = nil
+    activeDrag = nil
+    DisconnectAC()
+    local ov = acOverlay
+    acOverlay = nil
+    acSliderX, acSliderY, acSliderW, acSliderH, acOpacitySlider = nil, nil, nil, nil, nil
+    acSeqStepper, acMsStepper = nil, nil
+    acHandles = {}
+    FadeOverlay(ov)
+    UpdateBlocker()
+end
+
+local function OpenACEditor()
+    if acOpen or G.__FurryAC_EditorOpen then return end
+    acOpen = true
+    UpdateBlocker()
+    draftAC = CopyZones(state.ClickZones)
+    selectedCid = draftAC[#draftAC] and draftAC[#draftAC].cid or nil
+    acPanelRevealed = false
+    acPage = 1
+    local vp = Viewport()
+    local inset = GuiService:GetGuiInset()
+
+    acOverlay = Scrim(gui, 50)
+    Tw(acOverlay, .25, { BackgroundTransparency = .55 })
+
+    Txt(acOverlay, "Edit autoclick zones", 13, FONT_B, C.text, {
+        Position = UDim2.fromOffset(0, Round(inset.Y) + 8), Size = UDim2.new(1, 0, 0, 18),
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52,
+    })
+    Txt(acOverlay, "Tap or drag a zone — controls will appear", 10, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(0, Round(inset.Y) + 28), Size = UDim2.new(1, 0, 0, 14),
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52,
+    })
+    local cancel = Btn(acOverlay, {
+        Size = UDim2.fromOffset(78, 28), Position = UDim2.new(1, -90, 0, Round(inset.Y) + 8),
+        BackgroundColor3 = C.card, ZIndex = 53,
+    })
+    Corner(cancel, 8); Stroke(cancel, C.stroke, 1, .2)
+    Icon(cancel, Icons.Close, 10, 12, 9, C.sub)
+    Txt(cancel, "Cancel", 11, FONT_B, C.text, {
+        Position = UDim2.fromOffset(28, 0), Size = UDim2.fromOffset(44, 28),
+    })
+    Bind(cancel.Activated, function() CloseACEditor() end, acConns)
+
+    local midY = Round(vp.Y / 2)
+    local plusBtn = Btn(acOverlay, {
+        Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(12, midY - 46),
+        BackgroundColor3 = C.card, ZIndex = 53,
+    })
+    Corner(plusBtn, 12); Stroke(plusBtn, C.green, 1.5, .3)
+    Txt(plusBtn, "+", 20, FONT_B, C.green, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(plusBtn, C.card, C.cardHi)
+    Bind(plusBtn.Activated, function()
+        if not ACAddZone() then
+            Tw(plusBtn, .1, { BackgroundColor3 = C.redBg })
+            task.delay(.16, function() if plusBtn.Parent then Tw(plusBtn, .16, { BackgroundColor3 = C.card }) end end)
+        end
+    end, acConns)
+    local minusBtn = Btn(acOverlay, {
+        Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(12, midY + 6),
+        BackgroundColor3 = C.card, ZIndex = 53,
+    })
+    Corner(minusBtn, 12); Stroke(minusBtn, C.red, 1.5, .3)
+    Txt(minusBtn, "-", 20, FONT_B, C.red, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(minusBtn, C.card, C.cardHi)
+    Bind(minusBtn.Activated, function() ACRemoveLast() end, acConns)
+
+    acPanelW = math.min(vp.X - 24, 360)
+    acPanel = New("CanvasGroup", {
+        Size = UDim2.fromOffset(acPanelW, 232),
+        Position = UDim2.fromOffset(Round((vp.X - acPanelW) / 2), Round(vp.Y - 232 + 40)),
+        BackgroundColor3 = C.bg1, GroupTransparency = 1, Visible = false,
+        ZIndex = 53, ClipsDescendants = true, Parent = acOverlay,
+    })
+    Corner(acPanel, 12)
+    acPanelStroke = Stroke(acPanel, C.stroke, 1, 1)
+    New("UIPadding", {
+        PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12), Parent = acPanel,
+    })
+
+    local head = Btn(acPanel, {
+        Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1,
+    })
+    acTitleLbl = Txt(head, "Autoclick zone", 12, FONT_B, C.text, {
+        Size = UDim2.new(1, -40, 1, 0),
+    })
+    acDot1 = New("Frame", {
+        Size = UDim2.fromOffset(7, 7), Position = UDim2.new(1, -22, .5, -3),
+        BackgroundColor3 = C.blue, Parent = head,
+    })
+    Corner(acDot1, 4)
+    acDot2 = New("Frame", {
+        Size = UDim2.fromOffset(7, 7), Position = UDim2.new(1, -10, .5, -3),
+        BackgroundColor3 = C.strokeHi, Parent = head,
+    })
+    Corner(acDot2, 4)
+    local swipeInput, swipeStart, swipeFired = nil, nil, false
+    Bind(head.InputBegan, function(input)
+        if activeDrag or activeSlider then return end
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            swipeInput = input
+            swipeStart = input.Position
+            swipeFired = false
+        end
+    end, acConns)
+    Bind(UIS.InputChanged, function(input)
+        if not swipeStart or swipeFired then return end
+        if activeDrag or activeSlider then
+            swipeStart = nil
+            swipeInput = nil
+            return
+        end
+        local ok = (input == swipeInput)
+            or (swipeInput and swipeInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not ok then return end
+        local hp = head.AbsolutePosition
+        local hs = head.AbsoluteSize
+        if input.Position.Y < hp.Y - 14 or input.Position.Y > hp.Y + hs.Y + 14 then
+            swipeStart = nil
+            swipeInput = nil
+            return
+        end
+        local d = input.Position - swipeStart
+        if math.abs(d.X) > 42 and math.abs(d.X) > math.abs(d.Y) * 1.6 then
+            swipeFired = true
+            ACSetPage(acPage == 1 and 2 or 1, d.X < 0 and 1 or -1)
+        end
+    end, acConns)
+    Bind(UIS.InputEnded, function(input)
+        if not swipeInput then return end
+        if input == swipeInput
+            or (swipeInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1) then
+            swipeStart = nil
+            swipeInput = nil
+        end
+    end, acConns)
+
+    local clip = New("Frame", {
+        Size = UDim2.new(1, 0, 0, 150), Position = UDim2.fromOffset(0, 30),
+        BackgroundTransparency = 1, ClipsDescendants = true, Parent = acPanel,
+    })
+    acPage1 = New("CanvasGroup", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        GroupTransparency = 0, Parent = clip,
+    })
+    acPage2 = New("CanvasGroup", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        GroupTransparency = 1, Visible = false, Parent = clip,
+    })
+
+    acSliderX = Slider(acPage1, 0, "X", 0, vp.X - 64, 0, function(v)
+        local z = SelectedZone()
+        if z then z.x = v; ACRenderHandles() end
+    end, acConns, acAccent)
+    acSliderY = Slider(acPage1, 28, "Y", 0, vp.Y - 64, 0, function(v)
+        local z = SelectedZone()
+        if z then z.y = v; ACRenderHandles() end
+    end, acConns, acAccent)
+    acSliderW = Slider(acPage1, 56, "W", 48, math.min(320, vp.X), 64, function(v)
+        local z = SelectedZone()
+        if z then
+            z.w = v
+            z.x = Clamp(z.x, 0, Viewport().X - v)
+            acSliderX.SetRange(0, Viewport().X - v); acSliderX.Set(z.x, false)
+            ACRenderHandles()
+        end
+    end, acConns, acAccent)
+    acSliderH = Slider(acPage1, 84, "H", 48, math.min(320, vp.Y), 64, function(v)
+        local z = SelectedZone()
+        if z then
+            z.h = v
+            z.y = Clamp(z.y, 0, Viewport().Y - v)
+            acSliderY.SetRange(0, Viewport().Y - v); acSliderY.Set(z.y, false)
+            ACRenderHandles()
+        end
+    end, acConns, acAccent)
+    acOpacitySlider = Slider(acPage1, 112, "%", 20, 100, Round(state.EditorOpacity * 100), function(v)
+        state.EditorOpacity = v / 100
+        ApplyPanelOpacity()
+    end, acConns, acAccent)
+
+    Txt(acPage2, "Click sequence", 12, FONT_B, C.text, {
+        Size = UDim2.new(1, 0, 0, 16),
+    })
+    Txt(acPage2, "Same numbers click together.", 9, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 12),
+    })
+    acSeqStepper = Stepper(acPage2, 32, 150, 1, 1, 999, nil, acAccent, function(v)
+        local z = SelectedZone()
+        if z then z.seq = v; ACRenderHandles() end
+    end, acConns)
+    Txt(acPage2, "Custom ms (resets on Global change)", 9, FONT_R, C.sub, {
+        Position = UDim2.fromOffset(0, 70), Size = UDim2.new(1, 0, 0, 12),
+    })
+    acMsStepper = Stepper(acPage2, 86, 150, state.DelayMS, 1, 10000, "ms", acAccent, function(v)
+        local z = SelectedZone()
+        if z then z.ms = v; ACRenderHandles() end
+    end, acConns)
+    local delZone = Btn(acPage2, {
+        Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 122),
+        BackgroundColor3 = C.redBg,
+    })
+    Corner(delZone, 8); Stroke(delZone, C.red, 1, .4)
+    Txt(delZone, "Delete zone", 11, FONT_B, C.red, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Bind(delZone.Activated, function()
+        local idx = SelectedIndex()
+        if idx == 0 then return end
+        table.remove(draftAC, idx)
+        selectedCid = draftAC[#draftAC] and draftAC[#draftAC].cid or nil
+        ACRenderHandles()
+        if #draftAC == 0 then
+            acPanel.Visible = false
+            acPanelRevealed = false
+        else
+            ACSyncSliders()
+        end
+    end, acConns)
+
+    local innerW = acPanelW - 24
+    local bw = (innerW - 8) / 2
+    acSaveBtn = Btn(acPanel, {
+        Size = UDim2.fromOffset(bw, 32), Position = UDim2.fromOffset(0, 188),
+        BackgroundColor3 = acAccent,
+    })
+    Corner(acSaveBtn, 9)
+    Txt(acSaveBtn, "Save", 12, FONT_B, C.bg0, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Bind(acSaveBtn.Activated, function()
+        state.ClickZones = CopyZones(draftAC)
+        RefreshPlan()
+        UpdateACCount()
+        CloseACEditor()
+    end, acConns)
+    local reset = Btn(acPanel, {
+        Size = UDim2.fromOffset(bw, 32), Position = UDim2.fromOffset(bw + 8, 188),
+        BackgroundColor3 = C.card,
+    })
+    Corner(reset, 9); Stroke(reset, C.stroke, 1, .2)
+    Txt(reset, "Reset", 12, FONT_B, C.text, {
+        Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+    Hover(reset, C.card, C.cardHi)
+    Bind(reset.Activated, function()
+        draftAC = CopyZones(state.ClickZones)
+        selectedCid = draftAC[#draftAC] and draftAC[#draftAC].cid or nil
+        ACRenderHandles()
+        if #draftAC == 0 then
+            acPanel.Visible = false
+            acPanelRevealed = false
+        else
+            ACSyncSliders()
+        end
+    end, acConns)
+
+    ACRenderHandles()
+    ACSetPage(1, 1, true)
+    if #draftAC > 0 then
+        ACSyncSliders()
+    end
+end
+if redactZonesBtn then
+    Bind(redactZonesBtn.Activated, function() OpenACEditor() end)
+end
+
+function RefreshMode()
+    local zoneMode = isMobile and not state.UseOrb
+    if zoneTitle then zoneTitle.Visible = zoneMode end
+    if zoneRow then zoneRow.Visible = zoneMode end
+    if G.__FurryAC_BlockWrap then
+        G.__FurryAC_BlockWrap.Visible = zoneMode
+    end
+    if zoneMode and not prevZoneMode then
+        zoneHintPending = true
+        SpinHighlight()
+    end
+    if not zoneMode then
+        zoneHintPending = false
+        KillHighlight()
+    end
+    prevZoneMode = zoneMode
+    UpdateBlocker()
+    if not menuVisible and not collapsed then
+        if state.UseOrb then
+            if not orbVisible then ShowOrb() end
+        else
+            HideOrb()
+        end
+    end
+end
+
+local taps = {}
+local function InRect(p, x, y, w, h)
+    return p.X >= x and p.X <= x + w and p.Y >= y and p.Y <= y + h
+end
+Bind(UIS.InputBegan, function(input)
+    if not alive then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard then
+        if input.KeyCode == Enum.KeyCode.Unknown then return end
+        if listening then
+            if input.KeyCode == Enum.KeyCode.Escape then
+                G.__FurryAC_StopListen()
+            else
+                G.__FurryAC_SetKey(input.KeyCode)
+            end
+            return
+        end
+        if listeningClick then
+            if input.KeyCode == Enum.KeyCode.Escape then
+                G.__FurryAC_StopListenClick()
+            else
+                G.__FurryAC_SetClickKey(input.KeyCode)
+            end
+            return
+        end
+        if G.__FurryAC_EditorOpen then
+            if input.KeyCode == Enum.KeyCode.Escape then CloseEditor() end
+            return
+        end
+        if acOpen then
+            if input.KeyCode == Enum.KeyCode.Escape then CloseACEditor() end
+            return
+        end
+        if UIS:GetFocusedTextBox() then return end
+        if input.KeyCode == state.ClickKeybind and not isMobile then
+            autoclickToggle.Set(not autoclickToggle.Get())
+            return
+        end
+        if input.KeyCode == state.Keybind then
+            if collapsed then Expand() else SetMenu(not menuVisible) end
+        end
+        return
+    end
+    if not isMobile or state.UseOrb or G.__FurryAC_EditorOpen or acOpen or collapsed then return end
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if UIS:GetFocusedTextBox() then return end
+    local inset = GuiService:GetGuiInset()
+    local raw = Vector2.new(input.Position.X, input.Position.Y)
+    local adj = Vector2.new(raw.X + inset.X, raw.Y + inset.Y)
+    local z = state.Zone
+    local function InZone(p) return InRect(p, z.x, z.y, z.w, z.h) end
+    if not (InZone(raw) or InZone(adj)) then return end
+    if menuVisible then
+        local s = CurrentScale()
+        local function InWin(p) return InRect(p, winPos.x, winPos.y, W * s, H * s) end
+        if InWin(raw) or InWin(adj) then return end
+    end
+    local function InOrb(p) return InRect(p, orbPos.x, orbPos.y, orbSize, orbSize) end
+    if orbVisible and (InOrb(raw) or InOrb(adj)) then return end
+    local now = os.clock()
+    table.insert(taps, now)
+    while #taps > 0 and now - taps[1] > 0.6 do
+        table.remove(taps, 1)
+    end
+    if #taps >= state.TapsToToggle then
+        taps = {}
+        SetMenu(not menuVisible)
+    end
+end)
+
+local heldTouches = {}
+local clickCursor = nil
+
+local function TouchDown(id, x, y)
+    local ok = pcall(function()
+        VIM:SendTouchEvent(id, x, y, true)
+    end)
+    if not ok then
+        pcall(function()
+            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        end)
+    end
+    heldTouches[id] = { x = x, y = y }
+end
+
+ReleaseAllTouches = function()
+    for id, p in pairs(heldTouches) do
+        local ok = pcall(function()
+            VIM:SendTouchEvent(id, p.x, p.y, false)
+        end)
+        if not ok then
+            pcall(function()
+                VIM:SendMouseButtonEvent(p.x, p.y, 0, false, game, 0)
+            end)
+        end
+    end
+    heldTouches = {}
+end
+
+ResetCursor = function()
+    clickCursor = NewClickCursor()
+end
+
+task.spawn(function()
+    while alive do
+        local busy = acOpen or G.__FurryAC_EditorOpen
+        if state.Enabled and not busy then
+            if isMobile then
+                local plan = state.ClickPlan
+                if #plan > 0 then
+                    if not clickCursor then clickCursor = NewClickCursor() end
+                    local step = clickCursor()
+                    local waitMs = state.DelayMS
+                    if step and #step.zones > 0 then
+                        waitMs = math.huge
+                        for i, z in ipairs(step.zones) do
+                            local id = 1000 + (z.cid or i)
+                            local cx = Round(z.x + z.w / 2)
+                            local cy = Round(z.y + z.h / 2)
+                            TouchDown(id, cx, cy)
+                            waitMs = math.min(waitMs, z.ms or state.DelayMS)
+                        end
+                        task.wait()
+                        ReleaseAllTouches()
+                    end
+                    task.wait(math.max(waitMs, 1) / 1000)
+                else
+                    task.wait(0.1)
+                end
+            else
+                local m = UIS:GetMouseLocation()
+                pcall(function()
+                    VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 0)
+                end)
+                task.wait()
+                pcall(function()
+                    VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 0)
+                end)
+                task.wait(math.max(state.DelayMS, 1) / 1000)
+            end
+        else
+            ReleaseAllTouches()
+            task.wait(0.08)
+        end
+    end
+    ReleaseAllTouches()
+end)
+
+local lastVp = Viewport()
+local function OnViewport()
+    if not alive then return end
+    local vp = Viewport()
+    if lastVp.X <= 0 or lastVp.Y <= 0 then lastVp = vp return end
+    local fx, fy = vp.X / lastVp.X, vp.Y / lastVp.Y
+    state.Zone.x = Round(state.Zone.x * fx)
+    state.Zone.y = Round(state.Zone.y * fy)
+    state.Zone.w = Clamp(Round(state.Zone.w * fx), 48, vp.X)
+    state.Zone.h = Clamp(Round(state.Zone.h * fy), 48, vp.Y)
+    state.Zone.x = Clamp(state.Zone.x, 0, vp.X - state.Zone.w)
+    state.Zone.y = Clamp(state.Zone.y, 0, vp.Y - state.Zone.h)
+    for _, z in ipairs(state.ClickZones) do
+        z.x = Round(z.x * fx); z.y = Round(z.y * fy)
+        z.w = Clamp(Round(z.w * fx), 48, vp.X)
+        z.h = Clamp(Round(z.h * fy), 48, vp.Y)
+        z.x = Clamp(z.x, 0, vp.X - z.w)
+        z.y = Clamp(z.y, 0, vp.Y - z.h)
+    end
+    RefreshPlan()
+    orbPos.x = Round(orbPos.x * fx)
+    orbPos.y = Round(orbPos.y * fy)
+    orb.Position = UDim2.fromOffset(orbPos.x, orbPos.y)
+    winPos.x = winPos.x * fx
+    winPos.y = winPos.y * fy
+    lastVp = vp
+    ApplyScale(false)
+    PlaceStrip()
+    UpdateBlocker()
+    if G.__FurryAC_EditorOpen then RefreshEditorRanges() end
+    KillHighlight()
+end
+local vpConn = Bind(camera:GetPropertyChangedSignal("ViewportSize"), OnViewport)
+Bind(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
+    if not alive then return end
+    while not workspace.CurrentCamera do task.wait() end
+    camera = workspace.CurrentCamera
+    pcall(function() vpConn:Disconnect() end)
+    vpConn = Bind(camera:GetPropertyChangedSignal("ViewportSize"), OnViewport)
+    OnViewport()
+end)
+
+local function Unload()
+    if not alive then return end
+    alive = false
+    if state.Enabled then
+        state.Enabled = false
+        SafeHook(Hooks.OnToggle, false)
+    end
+    SafeHook(Hooks.OnUnload)
+    ReleaseAllTouches()
+    if pulseTw then pcall(function() pulseTw:Cancel() end) end
+    pcall(function() orbPulse:Cancel() end)
+    activeSlider = nil
+    activeDrag = nil
+    DisconnectEditor()
+    DisconnectAC()
+    for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
+    Conns = {}
+    if gui then gui:Destroy() end
+    G.__FurryAC_SetKey = nil
+    G.__FurryAC_StopListen = nil
+    G.__FurryAC_SetClickKey = nil
+    G.__FurryAC_StopListenClick = nil
+    G.__FurryAC_BlockWrap = nil
+    G.__FurryAC_EditorOpen = nil
+    G.__FurryAC_CloseEditor = nil
+    G.__FurryAC_SyncMs = nil
+    if G.__FurryAutoclicker and G.__FurryAutoclicker.Unload == Unload then
+        G.__FurryAutoclicker = nil
+    end
+end
+Bind(unloadBtn.Activated, function()
+    Tw(unloadBtn, .12, { BackgroundColor3 = C.red })
+    Tw(unloadLbl, .12, { TextColor3 = C.white })
+    Tw(unloadIcon, .12, { ImageColor3 = C.white })
+    task.delay(.16, Unload)
+end)
+
+local controller = {
+    Unload = Unload,
+    Toggle = function() SetMenu(not menuVisible) end,
+    SetAutoclick = function(on) autoclickToggle.Set(on and true or false) end,
+    Collapse = Collapse,
+    Expand = Expand,
+    SetEditorOpacity = function(v)
+        state.EditorOpacity = Clamp(v, .2, 1)
+        ApplyPanelOpacity()
+        if acOpacitySlider then acOpacitySlider.Set(Round(state.EditorOpacity * 100), false) end
+    end,
+    SetDelay = function(ms)
+        state.DelayMS = Clamp(math.floor(ms), 1, 10000)
+        for _, z in ipairs(state.ClickZones) do z.ms = nil end
+        RefreshPlan()
+        UpdateStatus()
+        SafeHook(Hooks.OnDelayChanged, state.DelayMS)
+    end,
+    GetClickPlan = function() return state.ClickPlan end,
+    NewClickCursor = NewClickCursor,
+    State = state,
+}
+G.__FurryAutoclicker = controller
+
+do
+    local vp = Viewport()
+    local s = CurrentScale()
+    winPos.x = Round((vp.X - W * s) / 2)
+    winPos.y = Round((vp.Y - H * s) / 2 - vp.Y * .02)
+    winPos.x = Clamp(winPos.x, 0, math.max(0, vp.X - W * s))
+    winPos.y = Clamp(winPos.y, 0, math.max(0, vp.Y - H * s))
+    root.Position = UDim2.fromOffset(winPos.x, winPos.y)
+    winScale.Scale = s * .85
+    Tw(winScale, .45, { Scale = s }, Enum.EasingStyle.Back)
+    Tw(card, .35, { GroupTransparency = MenuGroupT() })
+    Tw(winStroke, .35, { Transparency = MenuStrokeT() })
+end
+SelectTab("Main")
+UpdateStatus()
+UpdateACCount()
+RefreshPlan()
+RefreshMode()
+UpdateBlocker()
+PlaceStrip()
